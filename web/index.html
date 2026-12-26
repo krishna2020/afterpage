@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Afterpage</title>
+<meta name="theme-color" content="#0f5f63">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/style.css">
+<!-- Loaded without blocking, so the app still renders when the venue network is down. -->
+<link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&display=swap">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<div class="wrap">
+<header class="top">
+  <div class="brand"><img src="/icon.svg" alt="" width="34" height="34">After<span>page</span></div>
+  <div class="row"><button class="link" id="aboutBtn" type="button">About you</button>
+  <select class="lang" id="lang" aria-label="Language for takeaways, stories and quizzes"></select></div>
+</header>
+<div class="books" id="books" aria-label="Your books"></div>
+<nav class="tabs" aria-label="Views">
+  <a href="#shelf" data-tab="shelf">Shelf</a>
+  <a href="#snap" data-tab="snap">Snap</a>
+  <a href="#deck" data-tab="deck">Cards</a>
+  <a href="#story" data-tab="story">Story</a>
+  <a href="#quiz" data-tab="quiz">Quiz</a>
+</nav>
+
+<section id="v-shelf">
+  <div class="cards">
+    <div id="shelf" class="shelf"></div>
+    <div class="row">
+      <button class="btn" id="addBook" type="button">Add a book</button>
+      <button class="btn" id="markMic" type="button" hidden>Say a bookmark</button>
+      <span class="muted" id="markLive"></span>
+    </div>
+    <p class="msg" id="shelfMsg" role="status">Say a bookmark like “I’m on page 40 of Dare to Lead”, in any language.</p>
+  </div>
+</section>
+
+<section id="v-snap" class="panel" hidden>
+  <h2>Snap a page</h2>
+  <label class="pick" for="photo">
+    <img id="preview" alt="" hidden>
+    <span><strong id="pickLabel">Take or choose a photo of the page</strong><br><span class="muted">Mark lines with a pen first and each becomes a card. Or paste an e-book screenshot.</span></span>
+    <input type="file" id="photo" accept="image/*" capture="environment">
+  </label>
+  <div class="field">
+    <label for="note">Ask about it, or say what struck you</label>
+    <textarea id="note" placeholder="For example: what does she mean here? Ask in any language, or leave empty and Afterpage picks the key idea."></textarea>
+    <div class="row">
+      <button class="btn" id="mic" type="button" hidden>Speak instead</button>
+      <span class="muted" id="live"></span>
+    </div>
+  </div>
+  <div class="field">
+    <label for="title">Book</label>
+    <input type="text" id="title" placeholder="Leave empty to detect it from the page" list="titles">
+    <datalist id="titles"></datalist>
+  </div>
+  <button class="btn primary" id="add" type="button">Go</button>
+  <p class="msg" id="snapMsg" role="status"></p>
+</section>
+
+<section id="v-deck" hidden>
+  <div class="cards" id="deck"></div>
+</section>
+
+<section id="v-story" hidden>
+  <div class="cards">
+    <div class="head" id="storyHead"></div>
+    <div class="row" role="group" aria-label="How to see it">
+      <button class="chip" id="asStory" type="button">Story</button>
+      <button class="chip" id="asCollage" type="button">Collage</button>
+    </div>
+    <div class="collage" id="collage" hidden></div>
+    <div class="slides" id="slides" tabindex="0" aria-label="Story slides"></div>
+    <div class="row" id="storyCtl"></div>
+    <p class="msg" id="storyMsg" role="status"></p>
+  </div>
+</section>
+
+<section id="v-quiz" hidden>
+  <div class="cards">
+    <div class="head" id="quizHead"></div>
+    <div class="cards" id="quiz"></div>
+    <div class="row" id="quizCtl"></div>
+    <p class="msg" id="quizMsg" role="status"></p>
+  </div>
+</section>
+
+</div>
+<dialog id="detail" aria-label="Card"><div class="cards" id="detailBody"></div></dialog>
+<dialog id="about" aria-label="About you"><div class="cards" id="aboutBody"></div></dialog>
+<dialog id="bookForm" aria-label="Add a book"><form class="cards" method="dialog">
+  <h2>Add a book</h2>
+  <div class="field"><label for="newTitle">Title</label><input type="text" id="newTitle" maxlength="80"></div>
+  <div class="field"><label for="newAuthor">Author</label><input type="text" id="newAuthor" maxlength="60"></div>
+  <label class="row"><input type="checkbox" id="newDigital"> It’s a digital book</label>
+  <label class="row"><input type="checkbox" id="newFinished"> I’ve already finished it</label>
+  <p class="msg" id="bookMsg" role="status"></p>
+  <div class="row"><button class="btn primary" id="saveBook" type="button">Add to my shelf</button><button class="btn" type="submit">Cancel</button></div>
+</form></dialog>
+</body>
+</html>

@@ -1,0 +1,401 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { after, before, beforeEach, test } from 'node:test';
+import sharp from 'sharp';
+import { toCard } from '../server/card.ts';
+import { matchTitle, titleIn } from '../server/titles.ts';
+
+// Stands in for Sarvam: records requests and returns canned replies.
+const calls: { path: string; body: any }[] = [];
+let status = 200;
+let duringChat: (() => Promise<void>) | null = null;
+let card: any;
+let storySlides: any[][];
+let intent: any;
+let learned: string[];
+let marked: string[];
+const goodCard = { book_title: 'Deep Work', author: 'Cal Newport', page: '42', passage: 'What you explain, you keep.', takeaway: 'Explain it.', tags: ['a', 'b', 'c', 'd'], error: '' };
+
+const english = [{ title: 'Start', body: 'One.' }, { title: 'End', body: 'Two.' }];
+const telugu = [{ title: 'మొదలు', body: 'ఒకటి.' }, { title: 'ముగింపు', body: 'రెండు.' }];
+const dots = [{ title: '...', body: '...' }, { title: '...', body: '...' }];
+
+const sarvam = http.createServer(async (req, res) => {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  const raw = Buffer.concat(chunks);
+  const isJSON = req.headers['content-type']?.includes('json');
+  const body = isJSON ? JSON.parse(raw.toString()) : raw.toString('latin1');
+  calls.push({ path: req.url!, body });
+  const send = (o: unknown, s = 200) => { res.writeHead(s, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+  if (status !== 200) return send({ error: 'secret detail' }, status);
+  if (req.url!.endsWith('/parse')) return send({ job_id: 'j' });
+  if (req.url!.endsWith('/status')) return send({ status: 'completed', usage: { pages_processed: 1 } });
+  if (req.url!.endsWith('/results')) return send({ documents: [{ pages: [{ blocks: [{ text: 'Page text.', reading_order: 1 }] }] }] });
+  if (req.url === '/text-to-speech') return send({ audios: [Buffer.from('mp3').toString('base64')] });
+  if (req.url === '/speech-to-text') return send({ transcript: 'नमस्ते', language_code: 'hi-IN' });
+  await duringChat?.();
+  const reply = {
+    card, intent,
+    answer: { ...card, answer: 'It means this.' },
+    followup: { answer: 'More simply, this.' },
+    learned: { learned },
+    marks: { marked },
+    story: { slides: storySlides.length > 1 ? storySlides.shift() : storySlides[0] },
+    quiz: { questions: [{ q: 'Which?', options: ['right', 'x', 'y', 'z'], answer: 0, why: 'Because.' }, { q: 'Bad', options: ['only'], answer: 3, why: '' }, { q: 'Blanks', options: ['', '...', '....', '.....'], answer: 0, why: '' }, { q: 'Twins', options: ['a', 'a', 'b', 'c'], answer: 0, why: '' }] },
+  }[body.response_format.json_schema.name as 'card'];
+  send({ choices: [{ message: { content: JSON.stringify(reply) } }], usage: {} });
+});
+
+let createApp: typeof import('../server/app.ts').createApp;
+let openStore: typeof import('../server/db.ts').openStore;
+before(async () => {
+  await new Promise<void>((r) => sarvam.listen(0, '127.0.0.1', r));
+  process.env.SARVAM_BASE_URL = `http://127.0.0.1:${(sarvam.address() as AddressInfo).port}`;
+  process.env.SARVAM_API_KEY = 'test-key';
+  ({ createApp } = await import('../server/app.ts'));
+  ({ openStore } = await import('../server/db.ts'));
+});
+after(() => { sarvam.close(); });
+beforeEach(() => { calls.length = 0; status = 200; duringChat = null; card = goodCard; storySlides = [english]; intent = { intent: 'note', book_title: '', page: '', chapter: '' }; learned = []; marked = []; });
+
+const photo = () => sharp({ create: { width: 60, height: 40, channels: 3, background: '#fff' } }).jpeg().toBuffer();
+
+async function reader(app = createApp(openStore(':memory:'), 'gemma4', { autoStory: false })) {
+  const first = await app.request('/api/state');
+  const cookie = first.headers.get('set-cookie')!.split(';')[0];
+  const req = async (path: string, method = 'GET', body?: unknown) => {
+    const form = body instanceof FormData;
+    const res = await app.request('/api' + path, {
+      method, headers: { cookie, ...(body && !form ? { 'content-type': 'application/json' } : {}) },
+      body: body ? (form ? body : JSON.stringify(body)) as BodyInit : undefined,
+    });
+    return { status: res.status, body: res.headers.get('content-type')?.includes('json') ? await res.json() as any : Buffer.from(await res.arrayBuffer()) };
+  };
+  const talk = async (o: { note?: string; title?: string; photo?: boolean; format?: string } = {}) => {
+    const f = new FormData();
+    if (o.photo !== false) f.append('photo', new Blob([await photo() as BlobPart], { type: 'image/jpeg' }), 'p.jpg');
+    f.append('text', o.note ?? '');
+    f.append('format', o.format ?? '');
+    f.append('title', o.title ?? '');
+    return req('/talk', 'POST', f);
+  };
+  return { app, req, addCard: talk, talk, state: await first.json() as any };
+}
+
+test('a new reader starts with the example book', async () => {
+  const { state } = await reader();
+  assert.equal(state.books.length, 1);
+  assert.equal(state.books[0].example, true);
+  assert.equal(state.books[0].cards.length, 4);
+});
+
+test('snap to card: detected title, tags capped, second card joins the same book', async () => {
+  const r = await reader();
+  const one = await r.addCard();
+  assert.equal(one.status, 200);
+  assert.equal(one.body.book.title, 'Deep Work');
+  assert.deepEqual(one.body.book.cards[0].tags, ['a', 'b', 'c']);
+  assert.match(one.body.book.cards[0].thumb, /^data:image\/jpeg/);
+  const two = await r.addCard({ title: 'deep work' });
+  assert.equal(two.body.book.id, one.body.book.id);
+  assert.equal(two.body.book.cards.length, 2);
+  assert.equal((await r.req(`/cards/${one.body.book.cards[0].id}/photo`)).status, 200);
+});
+
+test('the sarvam reader sends OCR text, not the image, to the chat model', async () => {
+  const r = await reader(createApp(openStore(':memory:'), 'sarvam', { autoStory: false }));
+  assert.equal((await r.addCard()).status, 200);
+  const chat = calls.find((c) => c.body?.response_format?.json_schema.name === 'card')!;
+  assert.equal(chat.body.model, 'sarvam-105b');
+  assert.match(chat.body.messages[0].content, /<page>\nPage text\.\n<\/page>/);
+});
+
+test('an unreadable page or an empty form saves nothing', async () => {
+  const r = await reader();
+  card = { ...goodCard, error: 'This is a cat.' };
+  const bad = await r.addCard();
+  assert.equal(bad.status, 422);
+  assert.equal(bad.body.error, 'This is a cat.');
+  assert.equal((await r.addCard({ photo: false })).status, 400);
+  assert.equal((await r.req('/state')).body.books.length, 1);
+});
+
+test('a note without a photo never gets an invented passage', async () => {
+  const r = await reader();
+  const res = await r.addCard({ photo: false, note: 'habits add up' });
+  assert.equal(res.body.book.cards[0].passage, '');
+});
+
+test('story and quiz need two cards, and are dropped when cards change', async () => {
+  const r = await reader();
+  const id = (await r.addCard()).body.book.id;
+  assert.equal((await r.req(`/books/${id}/story`, 'POST')).status, 400);
+  await r.addCard();
+  assert.equal((await r.req(`/books/${id}/story`, 'POST')).body.book.story.length, 2);
+  const quiz = (await r.req(`/books/${id}/quiz`, 'POST')).body.book.quiz;
+  assert.equal(quiz.length, 1);
+  assert.equal(quiz[0].options[quiz[0].answer], 'right');
+  const after = (await r.addCard()).body.book;
+  assert.equal(after.story, null);
+  assert.equal(after.quiz, null);
+});
+
+test('a story written from outdated cards is not saved', async () => {
+  const r = await reader();
+  await r.addCard();
+  const id = (await r.addCard()).body.book.id;
+  duringChat = async () => { duringChat = null; await r.addCard(); };
+  assert.equal((await r.req(`/books/${id}/story`, 'POST')).status, 409);
+  assert.equal((await r.req('/state')).body.books[0].story, null);
+});
+
+test('quiz answers and scores are recorded', async () => {
+  const r = await reader();
+  const book = r.state.books[0];
+  const q0 = book.quiz[0];
+  const a = q0.answer;
+  assert.deepEqual((await r.req(`/books/${book.id}/quiz/answer`, 'POST', { question: q0.q, option: q0.options[a] })).body, { correct: true, stats: { right: 1, wrong: 0 } });
+  assert.deepEqual((await r.req(`/books/${book.id}/quiz/answer`, 'POST', { question: q0.q, option: q0.options[(a + 1) % 4] })).body, { correct: false, stats: { right: 1, wrong: 1 } });
+  assert.equal((await r.req(`/books/${book.id}/quiz/answer`, 'POST', { question: q0.q, option: 'nope' })).status, 400);
+  assert.equal((await r.req(`/books/${book.id}/quiz/answer`, 'POST', { question: 'An older question?', option: q0.options[a] })).status, 400);
+});
+
+test('language changes the prompt and the narration voice', async () => {
+  const r = await reader();
+  assert.equal((await r.req('/settings', 'PUT', { language: 'xx' })).status, 400);
+  await r.req('/settings', 'PUT', { language: 'te-IN' });
+  storySlides = [telugu];
+  await r.addCard();
+  const id = (await r.addCard()).body.book.id;
+  await r.req(`/books/${id}/story`, 'POST');
+  assert.match(promptOf('story'), /in Telugu/);
+  assert.equal((await r.req(`/books/${id}/story/0/audio`)).body.toString(), 'mp3');
+  assert.equal(calls.at(-1)!.body.language_code, 'te-IN');
+  const n = calls.length;
+  await r.req(`/books/${id}/story/0/audio`);
+  assert.equal(calls.length, n, 'second play comes from the cache');
+});
+
+test('a placeholder story is retried once, then refused', async () => {
+  const r = await reader();
+  await r.req('/settings', 'PUT', { language: 'te-IN' });
+  await r.addCard();
+  const id = (await r.addCard()).body.book.id;
+  storySlides = [dots, telugu];
+  assert.equal((await r.req(`/books/${id}/story`, 'POST')).body.book.story[0].title, 'మొదలు');
+  storySlides = [english];
+  assert.equal((await r.req(`/books/${id}/story`, 'POST')).status, 502);
+});
+
+test('one reader cannot reach another reader\'s book, card or photo', async () => {
+  const a = await reader();
+  const b = await reader(a.app);
+  const book = (await a.addCard()).body.book;
+  const c = book.cards[0].id;
+  for (const [path, method] of [[`/books/${book.id}/story`, 'POST'], [`/books/${book.id}/story/0/audio`, 'GET'], [`/cards/${c}/photo`, 'GET'], [`/cards/${c}/open`, 'POST'], [`/cards/${c}/answers/0/audio`, 'GET'], [`/books/${book.id}/collage`, 'POST'], [`/cards/${c}`, 'DELETE']]) {
+    assert.equal((await b.req(path, method)).status, 404, `${method} ${path}`);
+  }
+  assert.equal((await b.req(`/books/${book.id}`, 'PATCH', { title: 'x' })).status, 404);
+  assert.equal((await b.req(`/cards/${c}/ask`, 'POST', { question: 'x' })).status, 404);
+  assert.equal((await b.req(`/cards/${c}/move`, 'POST', { title: 'x' })).status, 404);
+  const fact = (await a.req('/memories', 'POST', { fact: 'likes tea' })).body.memories[0];
+  assert.equal((await b.req(`/memories/${fact.id}`, 'DELETE')).status, 404);
+  assert.deepEqual((await b.req('/state')).body.memories, []);
+  assert.equal((await a.app.request(`/api/cards/${c}/photo`)).status, 401);
+  assert.equal((await a.req('/state')).body.books[0].cards.length, 1);
+});
+
+test('renaming to an existing title is refused', async () => {
+  const r = await reader();
+  const one = (await r.addCard()).body.book;
+  await r.addCard({ title: 'Other' });
+  assert.equal((await r.req(`/books/${one.id}`, 'PATCH', { title: 'other' })).status, 409);
+  assert.equal((await r.req(`/books/${one.id}`, 'PATCH', { title: 'New' })).body.book.title, 'New');
+});
+
+test('voice notes are transcribed, unknown formats refused', async () => {
+  const r = await reader();
+  const send = (type: string) => { const f = new FormData(); f.append('audio', new Blob(['x'], { type }), 'n'); return r.req('/transcribe', 'POST', f); };
+  assert.equal((await send('audio/webm;codecs=opus')).body.text, 'नमस्ते');
+  assert.equal((await send('text/plain')).status, 400);
+});
+
+test('Sarvam errors do not leak to the reader', async () => {
+  const r = await reader();
+  status = 403;
+  const res = await r.addCard();
+  assert.equal(res.status, 502);
+  assert.doesNotMatch(JSON.stringify(res.body), /secret detail|test-key/);
+});
+
+const promptOf = (name: string) => {
+  const c = calls.findLast((x) => x.body?.response_format?.json_schema.name === name)!.body.messages[0].content;
+  return typeof c === 'string' ? c : c[0].text;
+};
+
+test('a question is answered, kept on the card, and can be followed up', async () => {
+  const r = await reader(createApp(openStore(':memory:'), 'sarvam', { autoStory: false }));
+  intent.intent = 'question';
+  learned = ['Manages a small team'];
+  const first = (await r.talk({ note: 'What does she mean?' })).body;
+  assert.equal(first.kind, 'answer');
+  const c = first.book.cards[0];
+  assert.deepEqual(c.turns, [{ q: 'What does she mean?', a: 'It means this.', language: 'en-IN' }]);
+  assert.equal(c.note, '');
+  assert.deepEqual(first.memories.map((m: any) => m.fact), ['Manages a small team']);
+
+  const more = (await r.req(`/cards/${c.id}/ask`, 'POST', { question: 'Simpler?' })).body;
+  assert.equal(more.book.cards[0].turns.length, 2);
+  assert.equal(more.memories.length, 1, 'the same fact is not stored twice');
+  assert.match(promptOf('followup'), /Manages a small team/);
+  assert.match(promptOf('followup'), /<page>\nPage text\.\n<\/page>/);
+  assert.equal((await r.req(`/cards/${c.id}/answers/1/audio`)).body.toString(), 'mp3');
+  assert.equal((await r.req(`/cards/${c.id}/answers/9/audio`)).status, 404);
+
+  await r.req(`/memories/${more.memories[0].id}`, 'DELETE');
+  learned = [];
+  await r.req(`/cards/${c.id}/ask`, 'POST', { question: 'Again?' });
+  assert.doesNotMatch(promptOf('followup'), /Manages a small team/, 'a forgotten fact is no longer used');
+});
+
+test('bookmarks: named book, current book, last page, and asking when unclear', async () => {
+  const r = await reader();
+  intent = { intent: 'bookmark', spoken_book: 'dare to lead', book_title: 'Dare to Lead', page: '40', chapter: '' };
+  const named = (await r.talk({ photo: false, note: 'page 40 of dare to lead' })).body;
+  assert.equal(named.kind, 'bookmark');
+  assert.equal(named.book.title, 'Dare to Lead');
+  assert.equal(named.book.bookmark.page, '40');
+  assert.equal(named.book.cards.length, 0);
+
+  intent = { intent: 'bookmark', book_title: '', page: '52', chapter: '' };
+  assert.equal((await r.talk({ photo: false, note: 'page 52', title: 'Dare to Lead' })).body.book.bookmark.page, '52');
+  assert.equal((await r.talk({ photo: false, note: 'page 52' })).status, 422);
+
+  intent = { intent: 'bookmark', book_title: '', page: '', chapter: '' };
+  assert.equal((await r.talk({ photo: false, note: 'mark it', title: 'Dare to Lead' })).status, 422);
+  intent.intent = 'note';
+  await r.talk({ title: 'Dare to Lead' });
+  intent.intent = 'bookmark';
+  assert.equal((await r.talk({ photo: false, note: 'mark it', title: 'Dare to Lead' })).body.book.bookmark.page, '42');
+});
+
+test('a bookmark with a photo goes to the book it names, not the one picked', async () => {
+  const r = await reader();
+  intent = { intent: 'bookmark', spoken_book: 'Sapiens', book_title: 'Sapiens', page: '40', chapter: '' };
+  const { book } = (await r.talk({ note: 'page 40 of Sapiens', title: 'Deep Work' })).body;
+  assert.equal(book.title, 'Sapiens');
+  assert.equal(book.bookmark.page, '40');
+});
+
+test('each line marked on the page becomes a card, and they move together', async () => {
+  const r = await reader(createApp(openStore(':memory:'), 'gemma4', { autoStory: false }));
+  card = { ...goodCard, book_title: '' };
+  marked = ['The first line I marked', 'The second line I marked', 'too short'];
+  const { book, cardId, added } = (await r.talk()).body;
+  assert.equal(added, 2);
+  assert.deepEqual(book.cards.map((c: any) => c.passage), marked.slice(0, 2));
+  const moved = (await r.req(`/cards/${cardId}/move`, 'POST', { title: 'Dare to Lead' })).body;
+  assert.equal(moved.books[0].cards.length, 2);
+
+  assert.equal((await r.talk({ note: 'my own thought' })).body.added, 1, 'a note is about one thing');
+});
+
+test('marks that are not in the page text are ignored', async () => {
+  const r = await reader(createApp(openStore(':memory:'), 'sarvam', { autoStory: false }));
+  marked = ['Words that nobody printed here'];
+  const { book } = (await r.talk()).body;
+  assert.equal(book.cards.length, 1);
+  assert.equal(book.cards[0].passage, goodCard.passage);
+});
+
+test('a page from an unknown book waits to be sorted, then moves', async () => {
+  const r = await reader();
+  card = { ...goodCard, book_title: '', author: '' };
+  const { book, cardId } = (await r.talk()).body;
+  assert.equal(book.title, 'Unsorted pages');
+  const moved = (await r.req(`/cards/${cardId}/move`, 'POST', { title: 'Dare to Lead' })).body;
+  assert.deepEqual(moved.books.map((b: any) => b.title), ['Dare to Lead', 'Meditations']);
+  assert.equal(moved.books[0].cards[0].id, cardId);
+});
+
+test('stories are written in the background and shared with a waiting request', async () => {
+  const r = await reader(createApp(openStore(':memory:'), 'gemma4'));
+  await r.talk();
+  const id = (await r.talk()).body.book.id;
+  assert.equal((await r.req(`/books/${id}/story`, 'POST')).body.book.story.length, 2);
+  const stories = () => calls.filter((c) => c.body?.response_format?.json_schema.name === 'story').length;
+  assert.equal(stories(), 1);
+  assert.equal((await r.req(`/books/${id}/story`, 'POST', { ifMissing: true })).body.book.story.length, 2);
+  assert.equal(stories(), 1, 'a finished story is reused');
+  await r.req(`/books/${id}/story`, 'POST');
+  assert.equal(stories(), 2, 'Rebuild writes another');
+});
+
+test('shelf: add a finished digital book', async () => {
+  const r = await reader();
+  const b = (await r.req('/books', 'POST', { title: 'Sapiens', author: 'Harari', format: 'digital', finished: true })).body.book;
+  assert.equal(b.format, 'digital');
+  assert.equal(b.finished, true);
+  assert.equal((await r.req(`/books/${b.id}`, 'PATCH', { finished: false })).body.book.finished, false);
+  assert.equal((await r.req('/books', 'POST', { title: ' ' })).status, 400);
+});
+
+test('spoken titles match the shelf only when they are close', () => {
+  const shelf = ['The Reading Habit', 'Sapiens: A Brief History of Humankind', 'Atomic Habits'];
+  assert.equal(matchTitle('reading habit', shelf), 'The Reading Habit');
+  assert.equal(matchTitle('Sapiens', shelf), 'Sapiens: A Brief History of Humankind');
+  assert.equal(matchTitle('Atomic Habit', shelf), 'Atomic Habits');
+  assert.equal(matchTitle('Dare to Lead', shelf), null);
+  assert.equal(matchTitle('', shelf), null);
+  assert.equal(titleIn('bookmark page 9 in reading habit', shelf), 'The Reading Habit');
+  assert.equal(titleIn('bookmark page 9', shelf), null);
+});
+
+test('only page numbers are kept as page numbers', () => {
+  const page = (p: string) => (toCard({ page: p }, '') as any).page;
+  assert.deepEqual(['19', 'p. 42', 'xiv', 'As a group, ', '', 'civil war'].map(page), ['19', '42', 'xiv', '', '', '']);
+});
+
+test('passages are cut to 35 words', () => {
+  const { passage } = toCard({ passage: 'be '.repeat(50) }, '') as any;
+  assert.equal(passage.split(' ').length, 35);
+});
+
+test('renaming a book drops the story and quiz written under the old title', async () => {
+  const r = await reader();
+  await r.talk();
+  const id = (await r.talk()).body.book.id;
+  await r.req(`/books/${id}/story`, 'POST');
+  assert.ok((await r.req(`/books/${id}`, 'PATCH', { title: goodCard.book_title })).body.book.story, 'same title keeps it');
+  assert.equal((await r.req(`/books/${id}`, 'PATCH', { title: 'Another title' })).body.book.story, null);
+});
+
+test('an e-book page moved to a new book keeps it digital', async () => {
+  const r = await reader();
+  const { book } = (await r.req('/books', 'POST', { title: 'Screens', format: 'digital' })).body;
+  const { cardId } = (await r.talk({ title: book.title })).body;
+  const { books, bookId } = (await r.req(`/cards/${cardId}/move`, 'POST', { title: 'Sapiens' })).body;
+  assert.equal(books.find((b: any) => b.id === bookId).format, 'digital');
+});
+
+test('a card with no real takeaway is not saved', async () => {
+  const r = await reader();
+  card = { ...goodCard, takeaway: '...' };
+  assert.equal((await r.talk()).status, 502);
+  assert.equal((await r.req('/state')).body.books.length, 1);
+  assert.equal((await r.talk({ note: 'my own thought' })).body.book.cards[0].takeaway, 'my own thought');
+});
+
+test('unsorted printed and e-book pages keep their own format when moved', async () => {
+  const r = await reader();
+  card = { ...goodCard, book_title: '' };
+  await r.talk({ format: 'digital' });
+  const printed = (await r.talk({ photo: false, note: 'a thought about a printed page' })).body.cardId;
+  const { books, bookId } = (await r.req(`/cards/${printed}/move`, 'POST', { title: 'On paper' })).body;
+  assert.equal(books.find((b: any) => b.id === bookId).format, 'physical');
+  const ebook = books.find((b: any) => b.title === 'Unsorted pages').cards[0].id;
+  const after = (await r.req(`/cards/${ebook}/move`, 'POST', { title: 'On screen' })).body;
+  assert.equal(after.books.find((b: any) => b.id === after.bookId).format, 'digital');
+});

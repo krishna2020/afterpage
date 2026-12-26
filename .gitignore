@@ -1,0 +1,16 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.DS_Store
+
+# Page photos and spike output contain book text
+spike/pages/*
+!spike/pages/.gitkeep
+spike/out/
+
+# App database: readers' photos and cards
+data/
+
+# Holds a machine-specific Node path
+.claude/launch.json

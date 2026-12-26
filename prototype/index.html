@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dog-ear reading prototype</title>
+<meta name="claude:search" content="Dog-ear is a prototype reading companion. You photograph a book page, say or type what struck you, and it saves a card with the passage and a takeaway. Each book's cards become a short narrated slide story and a quiz for recall. A phone-first app with a paper and highlighter look, similar to a highlights and flashcards tool.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&display=swap">
+<style>
+/* Layout idea: one narrow phone column; highlighter yellow marks the reader's passage, teal ink marks actions. */
+:root{--paper:#f4f6f5;--card:#ffffff;--ink:#14262b;--muted:#5d6f73;--line:#d5dddb;--mark:#ffe45c;--mark-ink:#14262b;--accent:#0f5f63;--on-accent:#ffffff;--good:#1f7a4d;--bad:#b3372c;
+--ui:"Instrument Sans",system-ui,-apple-system,"Segoe UI",sans-serif;--book:"Newsreader",Georgia,"Times New Roman",serif}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--paper:#0f1b1e;--card:#172629;--ink:#e6eeec;--muted:#94a8a8;--line:#2b3d40;--mark:#e9cf4a;--mark-ink:#14262b;--accent:#6cc5c2;--on-accent:#0b1a1c;--good:#5cc08d;--bad:#f08a7c}}
+:root[data-theme="dark"]{color-scheme:dark;--paper:#0f1b1e;--card:#172629;--ink:#e6eeec;--muted:#94a8a8;--line:#2b3d40;--mark:#e9cf4a;--mark-ink:#14262b;--accent:#6cc5c2;--on-accent:#0b1a1c;--good:#5cc08d;--bad:#f08a7c}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--paper);color:var(--ink);font:400 16px/1.5 var(--ui)}
+.wrap{max-width:520px;margin:0 auto;padding:16px 16px 48px;display:flex;flex-direction:column;gap:16px}
+h1,h2,h3{margin:0;text-wrap:balance}
+button,input,textarea{font:inherit;color:inherit}
+.btn{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:10px 14px;font-weight:500;cursor:pointer}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+.btn:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.muted{color:var(--muted);font-size:14px}
+.msg{min-height:1.4em;font-size:14px;color:var(--muted);margin:0}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<style>
+.top{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.brand{font:600 26px/1.1 var(--book);letter-spacing:-.01em}
+.brand span{background:var(--mark);color:var(--mark-ink);padding:0 6px;border-radius:3px}
+.books{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
+.chip{flex:none;border:1px solid var(--line);background:var(--card);border-radius:999px;padding:6px 12px;font-size:14px;cursor:pointer;white-space:nowrap}
+.chip[aria-pressed="true"]{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.tabs{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--card)}
+.tabs a{text-align:center;padding:10px 4px;text-decoration:none;color:var(--muted);font-weight:500;font-size:15px}
+.tabs a[aria-current="page"]{color:var(--ink);box-shadow:inset 0 -3px 0 var(--mark)}
+</style>
+<header class="top">
+  <div class="brand">Dog<span>-ear</span></div>
+  <div class="muted">Prototype</div>
+</header>
+<div class="books" id="books" aria-label="Your books"></div>
+<nav class="tabs" aria-label="Views">
+  <a href="#snap" data-tab="snap">Snap</a>
+  <a href="#deck" data-tab="deck">Deck</a>
+  <a href="#story" data-tab="story">Story</a>
+  <a href="#quiz" data-tab="quiz">Quiz</a>
+</nav>
+
+<style>
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:12px}
+.field{display:flex;flex-direction:column;gap:6px}
+.field label{font-weight:600;font-size:14px}
+.field input[type=text],.field textarea{border:1px solid var(--line);background:var(--paper);border-radius:10px;padding:10px 12px;width:100%}
+.field textarea{min-height:84px;resize:vertical}
+.pick{display:flex;align-items:center;gap:12px;border:1.5px dashed var(--line);border-radius:12px;padding:12px;cursor:pointer}
+.pick img{width:64px;height:64px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
+.pick input{position:absolute;opacity:0;width:1px;height:1px}
+.pick:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+</style>
+<section id="v-snap" class="panel">
+  <h2>Snap a page</h2>
+  <label class="pick" for="photo">
+    <img id="preview" alt="" hidden>
+    <span><strong id="pickLabel">Take or choose a photo of the page</strong><br><span class="muted">The page is read once to make your card.</span></span>
+    <input type="file" id="photo" accept="image/*" capture="environment">
+  </label>
+  <div class="field">
+    <label for="note">What struck you?</label>
+    <textarea id="note" placeholder="For example: the bit about small habits adding up. Leave empty and Dog-ear picks the key idea."></textarea>
+    <div class="row">
+      <button class="btn" id="mic" type="button" hidden>Speak instead</button>
+      <span class="muted" id="live"></span>
+    </div>
+  </div>
+  <div class="field">
+    <label for="title">Book</label>
+    <input type="text" id="title" placeholder="Leave empty to detect it from the page">
+  </div>
+  <button class="btn primary" id="add" type="button">Add to my deck</button>
+  <p class="msg" id="snapMsg" role="status"></p>
+</section>
+
+<style>
+.cards{display:flex;flex-direction:column;gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:8px}
+.card .meta{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+.card .meta img{width:36px;height:36px;border-radius:6px;object-fit:cover;border:1px solid var(--line)}
+.passage{font:400 19px/1.4 var(--book);margin:0}
+.passage mark{background:var(--mark);color:var(--mark-ink);padding:1px 2px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.take{margin:0}
+.tag{border:1px solid var(--line);border-radius:999px;padding:1px 8px}
+.pill{background:var(--mark);color:var(--mark-ink);border-radius:999px;padding:1px 8px;font-size:12px;font-weight:600}
+.link{background:none;border:0;padding:0;color:var(--muted);text-decoration:underline;cursor:pointer;font-size:13px;margin-left:auto}
+.head{display:flex;flex-direction:column;gap:2px}
+.head h2{font:600 24px/1.15 var(--book)}
+</style>
+<section id="v-deck" hidden>
+  <div class="cards" id="deck"></div>
+</section>
+
+<style>
+.slides{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;gap:12px;min-width:0}
+.slide{flex:0 0 100%;min-width:0;scroll-snap-align:center;background:var(--ink);color:var(--paper);border-radius:16px;padding:24px 20px;min-height:260px;display:flex;flex-direction:column;gap:12px;justify-content:center}
+.slide .n{font-size:13px;font-variant-numeric:tabular-nums;opacity:.7}
+.slide h3{font:600 26px/1.15 var(--book)}
+.slide h3 span{box-shadow:inset 0 -.38em 0 color-mix(in srgb,var(--mark) 55%,transparent)}
+.slide p{margin:0;font-size:17px}
+</style>
+<section id="v-story" hidden>
+  <div class="cards">
+    <div class="head" id="storyHead"></div>
+    <div class="slides" id="slides" tabindex="0" aria-label="Story slides"></div>
+    <div class="row" id="storyCtl"></div>
+    <p class="msg" id="storyMsg" role="status"></p>
+  </div>
+</section>
+
+<style>
+.q{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:8px}
+.q h3{font:600 19px/1.3 var(--book)}
+.opt{text-align:left;border:1px solid var(--line);background:var(--paper);border-radius:10px;padding:10px 12px;cursor:pointer}
+.opt.right{border-color:var(--good);box-shadow:inset 4px 0 0 var(--good)}
+.opt.wrong{border-color:var(--bad);box-shadow:inset 4px 0 0 var(--bad)}
+.why{margin:0;font-size:14px}
+</style>
+<section id="v-quiz" hidden>
+  <div class="cards">
+    <div class="head" id="quizHead"></div>
+    <div class="cards" id="quiz"></div>
+    <div class="row" id="quizCtl"></div>
+    <p class="msg" id="quizMsg" role="status"></p>
+  </div>
+</section>
+
+</div>
+
+<script>
+const KEY='dogear.v1';
+const EXAMPLE={id:'example',title:'Meditations',author:'Marcus Aurelius',example:true,stats:{right:0,wrong:0},
+cards:[
+{id:'e1',page:'Book 2',passage:'Start each morning by telling yourself that you will meet meddling, ungrateful and difficult people.',takeaway:'Expect friction from people ahead of time, so it does not knock you off course.',tags:['expectations','people'],thumb:''},
+{id:'e2',page:'Book 4',passage:'Loss is only change, and change is how nature works.',takeaway:'Treat change as the normal state of things, not as a disruption.',tags:['change'],thumb:''},
+{id:'e3',page:'Book 5',passage:'What stands in the way of the work becomes the work.',takeaway:'An obstacle is material to work with, not a reason to stop.',tags:['obstacles'],thumb:''},
+{id:'e4',page:'Book 8',passage:'You have power over your own mind, not over outside events.',takeaway:'Put effort into your response. It is the only part you own.',tags:['control'],thumb:''}],
+story:[
+{title:'A ruler writes notes to himself',body:'These are private reminders from someone with a hard job, written to steady his own mind. They were never meant as a lecture.'},
+{title:'Plan for difficult people',body:'He begins the day expecting rudeness and ingratitude. With the surprise removed, there is less to be angry about.'},
+{title:'Change is the default',body:'Loss and change are the same process seen from two sides. Resisting it is resisting how the world works.'},
+{title:'The obstacle is the work',body:'Whatever blocks the task becomes the next task. Nothing is wasted, because the block is something to practise on.'},
+{title:'Own your response',body:'Events sit outside your control and your judgement sits inside it. Spend your effort where you have a say.'}],
+quiz:[
+{q:'Why does he rehearse meeting difficult people each morning?',options:['To decide who to avoid that day','So their behaviour does not catch him off guard','To prepare arguments against them','To remind himself he is better than them'],answer:1,why:'Expecting friction removes the surprise, which is most of what makes it upsetting.'},
+{q:'How do these cards treat an obstacle?',options:['As a sign to change goals','As bad luck to wait out','As the next piece of work','As someone else\'s fault'],answer:2,why:'What blocks the work becomes the work.'},
+{q:'Which of these does he say you control?',options:['Other people\'s opinions','Outcomes of your plans','Your own judgement and response','How long things last'],answer:2,why:'The mind is yours. Outside events are not.'}]};
+
+let S=load(),photo=null,ask=null,canImg=false,dict=null,tts=null,listening=false,speaking=false;
+const $=id=>document.getElementById(id);
+function load(){try{const r=JSON.parse(localStorage.getItem(KEY));if(r&&r.books&&r.books[r.current])return r}catch(e){}return{books:{example:JSON.parse(JSON.stringify(EXAMPLE))},current:'example'}}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
+function cur(){return S.books[S.current]}
+function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7)}
+function h(tag,attrs,...kids){const e=document.createElement(tag);for(const k in attrs||{}){const v=attrs[k];if(k==='class')e.className=v;else if(k.slice(0,2)==='on')e.addEventListener(k.slice(2),v);else if(v!==false&&v!=null)e.setAttribute(k,v===true?'':v)}for(const c of kids.flat()){if(c==null||c===false)continue;e.append(c.nodeType?c:document.createTextNode(String(c)))}return e}
+function str(v,max){return String(v==null?'':v).slice(0,max||400)}
+function errText(e){const c=e&&e.code;if(c==='rate_limited')return'Claude is busy right now. Try again in a minute.';if(c==='not_granted')return'Claude access was declined for this page, so it cannot read pages or write stories.';return'That did not work. Check your connection and try again.'}
+async function askJSON(prompt,opts){let v=await ask.json(prompt,opts||{});if(typeof v==='string')v=JSON.parse(v.replace(/^\s*```(?:json)?/,'').replace(/```\s*$/,'').trim());return v}
+
+/* ---------- routing and book chips ---------- */
+const TABS=['snap','deck','story','quiz'];
+function route(){const t=TABS.includes(location.hash.slice(1))?location.hash.slice(1):'snap';
+  for(const n of TABS){$('v-'+n).hidden=n!==t}
+  document.querySelectorAll('.tabs a').forEach(a=>{if(a.dataset.tab===t)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});
+  if(t!=='story'&&tts&&speaking)tts.stop();
+  render()}
+function render(){renderBooks();renderDeck();renderStory();renderQuiz()}
+function renderBooks(){const box=$('books');box.replaceChildren(...Object.values(S.books).map(b=>h('button',{class:'chip',type:'button','aria-pressed':String(b.id===S.current),onclick:()=>{S.current=b.id;save();if(tts&&speaking)tts.stop();render()}},b.title+' ('+b.cards.length+')')))}
+function bookHead(b,extra){return[h('h2',null,b.title),h('div',{class:'row muted'},b.author?b.author:null,b.example?h('span',{class:'pill'},'Example'):null,extra||null)]}
+
+/* ---------- snap ---------- */
+function snapMsg(t){$('snapMsg').textContent=t||''}
+function prep(f){return new Promise((res,rej)=>{const url=URL.createObjectURL(f),im=new Image();
+  im.onload=()=>{const draw=max=>{const s=Math.min(1,max/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.max(1,Math.round(im.width*s));c.height=Math.max(1,Math.round(im.height*s));c.getContext('2d').drawImage(im,0,0,c.width,c.height);return c};
+    const thumb=draw(200).toDataURL('image/jpeg',.7);draw(1500).toBlob(b=>{URL.revokeObjectURL(url);b?res({blob:b,thumb}):rej(new Error('blob'))},'image/jpeg',.85)};
+  im.onerror=()=>{URL.revokeObjectURL(url);rej(new Error('image'))};im.src=url})}
+$('photo').addEventListener('change',async e=>{const f=e.target.files[0];if(!f)return;snapMsg('');
+  try{photo=await prep(f);$('preview').src=photo.thumb;$('preview').hidden=false;$('pickLabel').textContent='Page photo added. Tap to change it.'}
+  catch(err){photo=null;$('preview').hidden=true;snapMsg('That image could not be read. Try a JPEG or PNG photo.')}});
+function findBook(title,author){const key=title.trim().toLowerCase();let b=Object.values(S.books).find(x=>x.title.trim().toLowerCase()===key);
+  if(!b){b={id:uid(),title:title.trim(),author:author||'',cards:[],stats:{right:0,wrong:0}};S.books[b.id]=b}else if(!b.author&&author)b.author=author;return b}
+async function addCard(){const note=$('note').value.trim();let title=$('title').value.trim(),author='';
+  if(!photo&&!note){snapMsg('Add a photo of the page or a note first.');return}
+  const card={id:uid(),page:'',passage:'',takeaway:note,tags:[],note,thumb:photo?photo.thumb:'',ts:Date.now()};
+  const btn=$('add');btn.disabled=true;
+  if(ask){btn.textContent=photo?'Reading the page…':'Writing your card…';snapMsg('');
+    const prompt='You help a reader keep what matters from a book. '+(photo&&canImg?'The attached photo shows a page from their book. ':'No page photo is available, so work only from the reader\'s note. ')+
+      'Reader\'s note on what struck them: "'+note.replace(/"/g,"'")+'". Book title given by the reader: "'+title.replace(/"/g,"'")+'".\n'+
+      'Return only a JSON object with these keys: "book_title" (the reader\'s title if given, else the title if it is visible on the page, else ""), "author" (if you are confident, else ""), "page" (the printed page number if visible, else ""), '+
+      '"passage" (one or two sentences from the page, 35 words at most, that best match the reader\'s note; with no note choose the most useful idea on the page; with no photo use ""), '+
+      '"takeaway" (one plain sentence the reader should remember, in your own words), "tags" (up to 3 short lowercase words). '+
+      'If the photo is not a readable book page, return {"error":"a short sentence saying what is wrong"}.';
+    try{const r=await askJSON(prompt,photo&&canImg?{images:[photo.blob]}:{});
+      if(r&&r.error){snapMsg(str(r.error,160));btn.disabled=false;btn.textContent='Add to my deck';return}
+      card.page=str(r.page,12);card.passage=str(r.passage,320);card.takeaway=str(r.takeaway,240)||note;card.tags=(Array.isArray(r.tags)?r.tags:[]).slice(0,3).map(t=>str(t,20));
+      if(!title)title=str(r.book_title,80).trim();author=str(r.author,60)}
+    catch(e){snapMsg(errText(e));btn.disabled=false;btn.textContent='Add to my deck';return}}
+  const b=findBook(title||'Untitled book',author);b.cards.unshift(card);delete b.story;delete b.quiz;S.current=b.id;save();
+  photo=null;$('photo').value='';$('preview').hidden=true;$('pickLabel').textContent='Take or choose a photo of the page';$('note').value='';$('title').value=b.title;
+  btn.disabled=false;btn.textContent='Add to my deck';snapMsg(ask?'':'Saved with your note only, because Claude is not reachable in this view.');
+  location.hash='#deck';render()}
+$('add').addEventListener('click',addCard);
+
+/* ---------- deck ---------- */
+function renderDeck(){const b=cur(),box=$('deck');
+  const kids=[h('div',{class:'head'},bookHead(b,b.cards.length+(b.cards.length===1?' card':' cards')))];
+  if(b.example)kids.push(h('p',{class:'muted',style:'margin:0'},'Example cards, paraphrased from Meditations. Snap a page to start your own deck.'));
+  if(!b.cards.length)kids.push(h('p',{class:'muted'},'No cards yet. Snap a page to add the first one.'));
+  for(const c of b.cards){const rm=h('button',{class:'link',type:'button'},'Remove');
+    rm.addEventListener('click',()=>{if(rm.dataset.sure){b.cards=b.cards.filter(x=>x.id!==c.id);delete b.story;delete b.quiz;save();render()}else{rm.dataset.sure='1';rm.textContent='Tap again to remove'}});
+    kids.push(h('article',{class:'card'},
+      c.passage?h('p',{class:'passage'},h('mark',null,c.passage)):null,
+      h('p',{class:'take'},c.takeaway),
+      h('div',{class:'meta'},c.thumb&&c.thumb.indexOf('data:image/')===0?h('img',{src:c.thumb,alt:'Photo of the page'}):null,c.page?(/^\d+$/.test(c.page)?'p. '+c.page:c.page):null,(c.tags||[]).map(t=>h('span',{class:'tag'},t)),rm)))}
+  box.replaceChildren(...kids)}
+
+/* ---------- story ---------- */
+function cardsForPrompt(b){return JSON.stringify(b.cards.slice(0,30).map(c=>({page:c.page,passage:c.passage,takeaway:c.takeaway,reader_note:c.note||''})))}
+function goSlide(i){const s=$('slides').children[i];if(s)s.scrollIntoView({behavior:'smooth',inline:'center',block:'nearest'})}
+function slideIndex(){const el=$('slides');return Math.round(el.scrollLeft/Math.max(1,el.clientWidth))}
+function renderStory(){const b=cur();$('storyHead').replaceChildren(...bookHead(b,'Your takeaways as a short story'));
+  const ctl=[];
+  if(b.story&&b.story.length){$('slides').hidden=false;
+    $('slides').replaceChildren(...b.story.map((s,i)=>h('div',{class:'slide'},h('div',{class:'n'},(i+1)+' / '+b.story.length),h('h3',null,h('span',null,s.title)),h('p',null,s.body))));
+    ctl.push(h('button',{class:'btn',type:'button',onclick:()=>goSlide(Math.max(0,slideIndex()-1))},'Previous'),h('button',{class:'btn',type:'button',onclick:()=>goSlide(Math.min(b.story.length-1,slideIndex()+1))},'Next'));
+    if(tts)ctl.push(h('button',{class:'btn primary',type:'button',id:'play',onclick:togglePlay},speaking?'Stop':'Listen'));
+    if(ask&&!b.example)ctl.push(h('button',{class:'btn',type:'button',onclick:buildStory},'Rebuild'))}
+  else{$('slides').hidden=true;$('slides').replaceChildren();
+    if(b.cards.length<2)$('storyMsg').textContent='Add at least two cards to this book, then build its story.';
+    else if(ask)ctl.push(h('button',{class:'btn primary',type:'button',id:'build',onclick:buildStory},'Build the story'));
+    else $('storyMsg').textContent='Stories are written by Claude, which is not reachable in this view.'}
+  $('storyCtl').replaceChildren(...ctl)}
+async function buildStory(e){const b=cur(),btn=e.currentTarget;btn.disabled=true;btn.textContent='Writing…';$('storyMsg').textContent='';
+  try{const r=await askJSON('A reader saved these cards from the book "'+b.title+'"'+(b.author?' by '+b.author:'')+'. Cards as JSON: '+cardsForPrompt(b)+
+    '\nTurn only what these cards contain into a short story-style slide show that helps the reader recall the book: an opening slide that sets the scene, one slide per main idea, and a closing slide on what to do with it. 4 to 6 slides. '+
+    'Return only a JSON array of objects with "title" (7 words at most) and "body" (two plain spoken sentences, 35 words at most, no quotes from the book).');
+    const list=(Array.isArray(r)?r:r&&r.slides||[]).slice(0,7).map(s=>({title:str(s.title,80),body:str(s.body,300)})).filter(s=>s.title&&s.body);
+    if(!list.length)throw new Error('empty');b.story=list;save()}
+  catch(err){$('storyMsg').textContent=errText(err)}
+  renderStory()}
+function togglePlay(){const b=cur();if(!tts||!b.story)return;if(speaking){tts.stop();return}
+  goSlide(0);tts.speak(b.story.map((s,i)=>({text:s.title+'. '+s.body,id:'s'+i}))).catch(err=>{if(err&&err.code==='rate_limited')$('storyMsg').textContent='Narration is busy. Try again in a minute.'})}
+$('slides').addEventListener('keydown',e=>{if(e.key==='ArrowRight'){goSlide(slideIndex()+1);e.preventDefault()}if(e.key==='ArrowLeft'){goSlide(Math.max(0,slideIndex()-1));e.preventDefault()}});
+
+/* ---------- quiz ---------- */
+function renderQuiz(){const b=cur();b.stats=b.stats||{right:0,wrong:0};const n=b.stats.right+b.stats.wrong;
+  $('quizHead').replaceChildren(...bookHead(b,n?b.stats.right+' right of '+n+' answered so far':'Recall beats rereading'));
+  const ctl=[],kids=[];
+  if(b.quiz&&b.quiz.length){b.quiz.forEach((q,qi)=>{const why=h('p',{class:'why',hidden:true});
+      const opts=q.options.map((o,oi)=>h('button',{class:'opt',type:'button'},o));
+      opts.forEach((btn,oi)=>btn.addEventListener('click',()=>{if(why.hidden===false)return;const ok=oi===q.answer;btn.classList.add(ok?'right':'wrong');if(!ok&&opts[q.answer])opts[q.answer].classList.add('right');
+        why.textContent=(ok?'Correct. ':'Not this time. ')+q.why;why.hidden=false;b.stats[ok?'right':'wrong']++;save();
+        const t=b.stats.right+b.stats.wrong;$('quizHead').replaceChildren(...bookHead(b,b.stats.right+' right of '+t+' answered so far'))}));
+      kids.push(h('div',{class:'q'},h('h3',null,(qi+1)+'. '+q.q),opts,why))});
+    if(ask&&!b.example)ctl.push(h('button',{class:'btn',type:'button',onclick:buildQuiz},'New questions'));$('quizMsg').textContent=''}
+  else if(b.cards.length<2)$('quizMsg').textContent='Add at least two cards to this book, then make a quiz.';
+  else if(ask){ctl.push(h('button',{class:'btn primary',type:'button',onclick:buildQuiz},'Quiz me'));$('quizMsg').textContent=''}
+  else $('quizMsg').textContent='Quizzes are written by Claude, which is not reachable in this view.';
+  $('quiz').replaceChildren(...kids);$('quizCtl').replaceChildren(...ctl)}
+async function buildQuiz(e){const b=cur(),btn=e.currentTarget;btn.disabled=true;btn.textContent='Writing questions…';$('quizMsg').textContent='';
+  try{const r=await askJSON('A reader saved these cards from the book "'+b.title+'". Cards as JSON: '+cardsForPrompt(b)+
+    '\nWrite 3 multiple-choice questions that test whether the reader remembers the ideas on these cards, using only what the cards contain. '+
+    'Return only a JSON array of objects with "q", "options" (exactly 4 short strings of similar length), "answer" (index 0 to 3 of the correct option) and "why" (one sentence).',{cache:false});
+    const list=(Array.isArray(r)?r:r&&r.questions||[]).slice(0,5).map(q=>({q:str(q.q,200),options:(Array.isArray(q.options)?q.options:[]).slice(0,4).map(o=>str(o,120)),answer:Number(q.answer)|0,why:str(q.why,240)})).filter(q=>q.q&&q.options.length>=2&&q.answer>=0&&q.answer<q.options.length);
+    if(!list.length)throw new Error('empty');b.quiz=list;save()}
+  catch(err){$('quizMsg').textContent=errText(err)}
+  renderQuiz()}
+
+/* ---------- capabilities: Claude, dictation, narration ---------- */
+function useCap(name){try{return window.claude&&window.claude.use?window.claude.use(name):Promise.resolve(null)}catch(e){return Promise.resolve(null)}}
+useCap('sample').then(async s=>{ask=s||null;if(s){try{canImg=!!(await s.limits()).images}catch(e){canImg=false}}else snapMsg('Claude is not reachable in this view, so cards are saved with your note only.');render()});
+useCap('dictation').then(d=>{if(!d)return;dict=d;const mic=$('mic'),live=$('live');mic.hidden=false;
+  d.onPartial(({text})=>{live.textContent=text||''});
+  d.onFinal(({text})=>{if(!text)return;const n=$('note');n.value=(n.value?n.value.replace(/\s+$/,'')+' ':'')+text;live.textContent=''});
+  d.onState(({state})=>{listening=state==='listening';mic.textContent=listening?'Stop listening':'Speak instead';if(!listening)live.textContent=''});
+  mic.addEventListener('click',()=>{if(listening){d.stop().catch(()=>{});return}
+    d.start().catch(err=>{if(err&&err.code==='not_granted'){mic.hidden=true;snapMsg('Microphone access was declined, so type your note instead.')}})})});
+useCap('tts').then(t=>{if(!t)return;tts=t;
+  t.onLine(({id})=>{const i=parseInt(String(id||'').slice(1),10);if(!isNaN(i))goSlide(i)});
+  t.onState(({state})=>{speaking=state==='speaking';const p=$('play');if(p)p.textContent=speaking?'Stop':'Listen'});renderStory()});
+
+if(!cur().example)$('title').value=cur().title;
+addEventListener('hashchange',route);route();
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>

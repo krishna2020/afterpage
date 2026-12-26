@@ -1,0 +1,641 @@
+const $ = (id) => document.getElementById(id);
+const TABS = ['shelf', 'snap', 'deck', 'story', 'quiz'];
+const UNSORTED = 'Unsorted pages';
+// Speech to text accepts clips up to 30 seconds.
+const MAX_RECORDING_MS = 28_000;
+
+let books = [], memories = [], currentId = null, photo = null, photoFormat = 'physical', view = 'story';
+
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v);
+  }
+  e.append(...kids.flat().filter(Boolean));
+  return e;
+}
+
+async function api(path, { method = 'GET', body } = {}) {
+  const isForm = body instanceof FormData;
+  let res;
+  try {
+    res = await fetch('/api' + path, {
+      method,
+      headers: body && !isForm ? { 'Content-Type': 'application/json' } : {},
+      body: body && !isForm ? JSON.stringify(body) : body,
+    });
+  } catch {
+    throw new Error('The app could not reach its server. Check your connection.');
+  }
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'That did not work. Try again.');
+  return res;
+}
+const apiJSON = async (...a) => (await api(...a)).json();
+
+const current = () => books.find((b) => b.id === currentId) || books[0];
+
+function putBook(book) {
+  const i = books.findIndex((b) => b.id === book.id);
+  if (i < 0) books.unshift(book);
+  else books[i] = book;
+}
+
+function select(id) {
+  currentId = id;
+  $('title').value = current().example || current().title === UNSORTED ? '' : current().title;
+  localStorage.setItem('afterpage.book', id);
+}
+
+// Runs a slow action from a button: disabled with a busy label, any error shown in `msg`.
+async function busy(btn, label, msg, fn) {
+  const text = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = label;
+  msg.textContent = '';
+  try {
+    await fn();
+  } catch (e) {
+    msg.textContent = e.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = text;
+  }
+}
+
+/* ---------- routing and book chips ---------- */
+function route() {
+  const tab = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'shelf';
+  for (const t of TABS) $('v-' + t).hidden = t !== tab;
+  document.querySelectorAll('.tabs a').forEach((a) => {
+    if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  });
+  player.stop();
+  $('books').hidden = tab === 'shelf';
+  render();
+  if (tab === 'story') ensureStory();
+}
+
+function render() {
+  if (!books.length) return;
+  $('books').replaceChildren(...books.map((b) =>
+    h('button', { class: 'chip', type: 'button', 'aria-pressed': String(b === current()), onclick: () => { player.stop(); select(b.id); render(); if (location.hash === '#story') ensureStory(); } }, `${b.title} (${b.cards.length})`)));
+  $('titles').replaceChildren(...books.filter((b) => !b.example).map((b) => h('option', { value: b.title })));
+  renderShelf();
+  renderDeck();
+  renderStory();
+  renderQuiz();
+}
+
+const bookHead = (b, extra) => [
+  h('h2', null, b.title),
+  h('div', { class: 'row muted' }, b.author && h('span', null, b.author), b.example && h('span', { class: 'pill' }, 'Example'), extra && h('span', null, extra)),
+];
+
+/* ---------- shelf ---------- */
+const COVERS = ['#0f5f63', '#7a3e2b', '#3b4a7a', '#6b2f52', '#2f6242', '#6a5518'];
+const coverOf = (t) => COVERS[[...t].reduce((n, c) => (n * 31 + c.codePointAt(0)) >>> 0, 7) % COVERS.length];
+const markText = (m) => [m.chapter && (/^\d+$/.test(m.chapter) ? 'ch. ' + m.chapter : m.chapter), m.page && 'p. ' + m.page].filter(Boolean).join(', ');
+
+function renderShelf() {
+  $('shelf').replaceChildren(...books.map((b) => h('button', {
+    class: 'book', type: 'button', style: 'background:' + coverOf(b.title), 'aria-pressed': String(b === current()),
+    onclick: () => { select(b.id); location.hash = b.cards.length ? '#deck' : '#snap'; },
+  },
+  b.bookmark && h('span', { class: 'ribbon' }),
+  h('b', null, b.title), h('small', null, b.author),
+  h('small', { class: 'foot' }, [b.example ? 'Example' : b.format === 'digital' ? '▢ Digital' : '▤ Printed', b.bookmark && markText(b.bookmark), b.finished && 'Finished'].filter(Boolean).join(' · ')))));
+}
+
+$('addBook').addEventListener('click', () => { $('bookMsg').textContent = ''; $('bookForm').showModal(); });
+$('bookForm').querySelector('form').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.type === 'text') { e.preventDefault(); $('saveBook').click(); } });
+$('saveBook').addEventListener('click', () => busy($('saveBook'), 'Adding…', $('bookMsg'), async () => {
+  const { book } = await apiJSON('/books', { method: 'POST', body: { title: $('newTitle').value, author: $('newAuthor').value, format: $('newDigital').checked ? 'digital' : 'physical', finished: $('newFinished').checked } });
+  putBook(book);
+  select(book.id);
+  $('bookForm').querySelector('form').reset();
+  $('bookForm').close();
+  render();
+}));
+
+/* ---------- snap ---------- */
+// Shrinks the photo before upload; browsers also apply its rotation here.
+async function shrink(file) {
+  const bmp = await createImageBitmap(file);
+  const s = Math.min(1, 1500 / Math.max(bmp.width, bmp.height));
+  const c = h('canvas', { width: Math.round(bmp.width * s), height: Math.round(bmp.height * s) });
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close();
+  return new Promise((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error('encode'))), 'image/jpeg', 0.85));
+}
+
+// "Add" waits while a photo is being shrunk or a voice note is being written down.
+let pending = 0;
+const hold = (d) => { pending += d; $('add').disabled = pending > 0; };
+
+function setPhoto(blob) {
+  if ($('preview').src) URL.revokeObjectURL($('preview').src);
+  photo = blob;
+  $('preview').hidden = !blob;
+  if (blob) $('preview').src = URL.createObjectURL(blob);
+  else $('preview').removeAttribute('src');
+  $('pickLabel').textContent = blob ? 'Page photo added. Tap to change it.' : 'Take or choose a photo of the page';
+}
+
+let picks = 0; // a slow earlier image must not replace a later one
+async function usePhoto(file, format) {
+  const pick = ++picks;
+  $('snapMsg').textContent = '';
+  $('pickLabel').textContent = 'Getting the photo ready…';
+  hold(1);
+  try {
+    const small = await shrink(file);
+    if (pick !== picks) return;
+    setPhoto(small);
+    photoFormat = format;
+  } catch {
+    if (pick !== picks) return;
+    setPhoto(null);
+    $('snapMsg').textContent = 'That image could not be read. Try a JPEG or PNG photo.';
+  } finally {
+    hold(-1);
+  }
+}
+
+$('photo').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (file) usePhoto(file, 'physical');
+  e.target.value = '';
+});
+
+addEventListener('paste', (e) => {
+  const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith('image/'));
+  if (!file || sending || document.querySelector('dialog[open]')) return;
+  e.preventDefault();
+  location.hash = '#snap';
+  usePhoto(file, 'digital');
+});
+
+async function talk(text, title, photo = null) {
+  const form = new FormData();
+  if (photo) { form.append('photo', photo, 'page.jpg'); form.append('format', photoFormat); }
+  form.append('text', text);
+  form.append('title', title);
+  const r = await apiJSON('/talk', { method: 'POST', body: form });
+  putBook(r.book);
+  memories = r.memories || memories;
+  return r;
+}
+
+// Keeps the form as sent until the reply arrives, so clearing it afterwards loses nothing.
+let sending = false;
+async function captureLocked(fn) {
+  const lock = (on) => { sending = on; for (const id of ['photo', 'note', 'title', 'mic']) $(id).disabled = on; };
+  lock(true);
+  try { return await fn(); } finally { lock(false); }
+}
+
+$('add').addEventListener('click', () => {
+  if (!photo && !$('note').value.trim()) {
+    $('snapMsg').textContent = 'Add a photo of the page, or say something first.';
+    return;
+  }
+  player.prime();
+  return busy($('add'), photo ? 'Reading the page…' : 'Thinking…', $('snapMsg'), async () => {
+    const r = await captureLocked(() => talk($('note').value, $('title').value, photo));
+    select(r.book.id);
+    setPhoto(null);
+    $('note').value = '';
+    if (r.kind === 'bookmark') {
+      $('snapMsg').textContent = '';
+      location.hash = '#shelf';
+      $('shelfMsg').textContent = `Bookmarked ${r.book.title}: ${markText(r.book.bookmark)}.`;
+      return;
+    }
+    // Changing tab stops the player, so wait for that before the answer starts playing.
+    const shown = location.hash === '#deck' || new Promise((ok) => addEventListener('hashchange', ok, { once: true }));
+    location.hash = '#deck';
+    render();
+    await shown;
+    if (r.kind === 'answer' || r.book.title === UNSORTED) openCard(r.cardId, r.kind === 'answer');
+  });
+});
+
+/* ---------- voice note ---------- */
+const canRecord = Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+let recorder = null;
+
+// One button that starts and stops a recording, then hands over what was said.
+function voiceButton(btn, live, msg, onText) {
+  btn.hidden = !canRecord;
+  const idle = btn.textContent;
+  btn.addEventListener('click', async () => {
+    if (recorder) { if (recorder.btn === btn) recorder.rec.stop(); return; }
+    player.stop();
+    player.prime();
+    msg.textContent = '';
+    btn.disabled = true;
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      msg.textContent = 'The microphone is not available, so type it instead.';
+      return;
+    } finally {
+      btn.disabled = false;
+    }
+    const chunks = [];
+    const rec = new MediaRecorder(stream);
+    const mine = recorder = { rec, btn, discard: false };
+    const started = Date.now();
+    const tick = () => { live.textContent = `Listening, ${Math.max(0, Math.ceil((MAX_RECORDING_MS - (Date.now() - started)) / 1000))}s left`; };
+    tick();
+    const ticker = setInterval(tick, 500);
+    const limit = setTimeout(() => rec.stop(), MAX_RECORDING_MS);
+    btn.textContent = 'Stop and use this';
+    btn.classList.add('recording');
+    hold(1);
+    rec.ondataavailable = (e) => chunks.push(e.data);
+    rec.onstop = async () => {
+      clearInterval(ticker);
+      clearTimeout(limit);
+      stream.getTracks().forEach((t) => t.stop());
+      recorder = null;
+      btn.classList.remove('recording');
+      btn.textContent = idle;
+      if (mine.discard) { live.textContent = ''; hold(-1); return; }
+      live.textContent = 'Writing down what you said…';
+      btn.disabled = true;
+      try {
+        const form = new FormData();
+        form.append('audio', new Blob(chunks, { type: rec.mimeType }), 'note');
+        const { text } = await apiJSON('/transcribe', { method: 'POST', body: form });
+        if (text) await onText(text);
+        else msg.textContent = 'No speech was heard. Try again closer to the microphone.';
+      } catch (e) {
+        msg.textContent = e.message;
+      } finally {
+        live.textContent = '';
+        btn.disabled = false;
+        hold(-1);
+      }
+    };
+    rec.start();
+  });
+}
+
+voiceButton($('mic'), $('live'), $('snapMsg'), (text) => { $('note').value = ($('note').value.trimEnd() + ' ' + text).trim(); });
+voiceButton($('markMic'), $('markLive'), $('shelfMsg'), async (text) => {
+  const b = current();
+  const r = await talk(text, b.example || b.title === UNSORTED ? '' : b.title);
+  select(r.book.id);
+  render();
+  $('shelfMsg').textContent = r.kind === 'bookmark' ? `Bookmarked ${r.book.title}: ${markText(r.book.bookmark)}.` : `Saved to ${r.book.title}.`;
+  if (r.kind === 'answer') openCard(r.cardId, true);
+});
+
+/* ---------- deck ---------- */
+const pageLabel = (p) => (/^\d+$/.test(p) ? 'p. ' + p : p);
+
+const findCard = (id) => {
+  for (const b of books) for (const c of b.cards) if (c.id === id) return { b, c };
+  return {};
+};
+
+function openCard(id, playAnswer = false) {
+  const { b, c } = findCard(id);
+  if (!c) return;
+  const msg = h('p', { class: 'msg', role: 'status' });
+  const turn = (t, i) => {
+    const btn = h('button', { class: 'btn', type: 'button', onclick: () => listen() }, 'Listen');
+    const listen = () => (player.owner === btn ? player.stop() : player.start(btn, [`/cards/${c.id}/answers/${i}/audio`], msg));
+    const el = h('div', { class: 'turn' }, h('p', { class: 'q0' }, t.q), h('p', { lang: t.language }, t.a), h('div', null, btn));
+    el.listen = listen;
+    return el;
+  };
+  const turns = c.turns.map(turn);
+  const input = h('input', { type: 'text', 'aria-label': 'Ask about this page', placeholder: turns.length ? 'Ask more, in any language' : 'Ask about this, in any language', maxlength: 1000 });
+  const send = h('button', { class: 'btn primary', type: 'button', onclick: () => askTyped() }, 'Ask');
+  const mic = h('button', { class: 'btn', type: 'button' }, 'Speak');
+  const live = h('span', { class: 'muted' });
+  const ask = (question) => {
+    if (!question.trim()) return;
+    player.stop();
+    player.prime();
+    input.disabled = mic.disabled = true;
+    return busy(send, 'Thinking…', msg, async () => {
+      const r = await apiJSON(`/cards/${c.id}/ask`, { method: 'POST', body: { question } });
+      putBook(r.book);
+      memories = r.memories;
+      render();
+      if ($('detail').open && $('detail').dataset.card === c.id) openCard(c.id, true);
+    }).finally(() => { input.disabled = mic.disabled = false; });
+  };
+  // The microphone is off while an answer or a transcript is on its way: one question at a time.
+  const askTyped = () => { if (!recorder && !mic.disabled) ask(input.value); };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') askTyped(); });
+  voiceButton(mic, live, msg, (text) => { input.value = text; return ask(text); });
+
+  const move = async (title) => {
+    try {
+      const r = await apiJSON(`/cards/${c.id}/move`, { method: 'POST', body: { title } });
+      books = r.books;
+      select(r.bookId);
+      $('detail').close();
+      render();
+    } catch (e) { msg.textContent = e.message; }
+  };
+  const unsorted = b.title === UNSORTED;
+  const others = books.filter((x) => !x.example && x !== b && x.title !== UNSORTED);
+  const mover = b.example ? null : h('div', { class: 'field' },
+    h('label', { for: 'moveTo' }, unsorted ? 'Which book is this from?' : 'Move to another book'),
+    h('select', { id: 'moveTo', onchange: (e) => {
+      const title = e.target.value === '+' ? prompt('Book title')?.trim() : e.target.value;
+      e.target.value = '';
+      if (title) move(title);
+    } }, h('option', { value: '' }, 'Choose a book'), others.map((x) => h('option', { value: x.title }, x.title)), h('option', { value: '+' }, 'A new book…')));
+
+  $('detailBody').replaceChildren(...[
+    unsorted && mover,
+    c.thumb && h('img', { src: `/api/cards/${c.id}/photo`, alt: 'Photo of the page' }),
+    c.passage && h('p', { class: 'passage' }, h('mark', null, c.passage)),
+    h('p', { class: 'take' }, c.takeaway),
+    c.note && h('p', { class: 'muted', style: 'margin:0' }, 'Your note: ' + c.note),
+    ...turns,
+    !b.example && h('div', { class: 'detailask' }, input, send, mic),
+    live, msg,
+    !unsorted && mover,
+    h('button', { class: 'btn', type: 'button', onclick: () => $('detail').close() }, 'Close'),
+  ].filter(Boolean));
+  $('detail').dataset.card = c.id;
+  if (!$('detail').open) {
+    $('detail').showModal();
+    api(`/cards/${c.id}/open`, { method: 'POST' }).catch(() => {});
+  }
+  if (playAnswer && turns.length) {
+    const show = () => turns.at(-1).scrollIntoView({ block: 'center' });
+    show();
+    $('detailBody').querySelector('img')?.addEventListener('load', show, { once: true });
+    turns.at(-1).listen();
+  }
+}
+$('detail').addEventListener('close', () => { player.stop(); if (recorder) { recorder.discard = true; recorder.rec.stop(); } });
+
+function renderDeck() {
+  const b = current();
+  const rename = h('button', { class: 'link', type: 'button', onclick: async () => {
+    const title = prompt('Book title', b.title)?.trim();
+    if (!title || title === b.title) return;
+    try {
+      putBook((await apiJSON(`/books/${b.id}`, { method: 'PATCH', body: { title } })).book);
+      if ($('title').value === b.title) $('title').value = title;
+      render();
+    } catch (e) { alert(e.message); }
+  } }, 'Rename');
+  const finish = h('button', { class: 'link', type: 'button', onclick: async () => {
+    try {
+      putBook((await apiJSON(`/books/${b.id}`, { method: 'PATCH', body: { finished: !b.finished } })).book);
+      render();
+    } catch (e) { alert(e.message); }
+  } }, b.finished ? 'Mark as still reading' : 'Mark as finished');
+  const cards = b.cards.map((c) => {
+    const rm = h('button', { class: 'link', type: 'button', onclick: async () => {
+      if (!rm.dataset.sure) { rm.dataset.sure = '1'; rm.textContent = 'Tap again to remove'; return; }
+      rm.disabled = true;
+      try {
+        putBook((await apiJSON(`/cards/${c.id}`, { method: 'DELETE' })).book);
+        render();
+      } catch (e) { rm.disabled = false; rm.textContent = e.message; }
+    } }, 'Remove');
+    return h('article', { class: 'card' },
+      h('button', { class: 'open', type: 'button', 'aria-label': 'Open card: ' + c.takeaway, onclick: () => openCard(c.id) },
+        c.passage && h('span', { class: 'passage' }, h('mark', null, c.passage)),
+        h('span', { class: 'take' }, c.takeaway)),
+      h('div', { class: 'meta' },
+        c.thumb && h('img', { src: c.thumb, alt: '' }),
+        c.page && pageLabel(c.page), c.turns.length > 0 && h('span', { class: 'pill' }, c.turns.length === 1 ? '1 question' : c.turns.length + ' questions'), c.tags.map((t) => h('span', { class: 'tag' }, t)), rm));
+  });
+  $('deck').replaceChildren(
+    h('div', { class: 'head' }, bookHead(b, `${b.cards.length} ${b.cards.length === 1 ? 'card' : 'cards'}`), !b.example && b.title !== UNSORTED && h('div', { class: 'row' }, rename, finish)),
+    ...(b.example ? [h('p', { class: 'muted', style: 'margin:0' }, 'Example cards, paraphrased from Meditations. Snap a page to start your own deck.')] : []),
+    ...(b.cards.length ? cards : [h('p', { class: 'muted' }, 'No cards yet. Snap a page to add the first one.')]),
+  );
+}
+
+/* ---------- story ---------- */
+const slideIndex = () => Math.round($('slides').scrollLeft / Math.max(1, $('slides').clientWidth));
+const goSlide = (i) => $('slides').children[i]?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+const stepSlide = (d) => goSlide(Math.min($('slides').children.length - 1, Math.max(0, slideIndex() + d)));
+
+const player = (() => {
+  // A short silent clip: playing it inside a tap lets iOS play the real audio after it has loaded.
+  const SILENCE = 'data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==';
+  const audio = new Audio();
+  let run = 0, owner = null;
+  const clip = async (path) => (await api(path)).blob();
+  const prime = () => { if (!owner) { audio.src = SILENCE; audio.play().catch(() => {}); } };
+  const stop = () => {
+    if (!owner) return;
+    run++;
+    owner.textContent = 'Listen';
+    owner = null;
+    audio.pause();
+  };
+  return {
+    prime,
+    stop,
+    get owner() { return owner; },
+    // Plays the clips in order. `btn` shows Stop meanwhile; `onClip` is told which one is playing.
+    async start(btn, paths, msg, onClip = () => {}) {
+      stop();
+      prime();
+      const mine = ++run;
+      owner = btn;
+      btn.textContent = 'Stop';
+      msg.textContent = '';
+      try {
+        let next = clip(paths[0]);
+        for (let i = 0; i < paths.length; i++) {
+          const blob = await next;
+          if (run !== mine) return;
+          if (i + 1 < paths.length) {
+            next = clip(paths[i + 1]);
+            next.catch(() => {}); // reported when awaited on the next pass
+          }
+          const url = URL.createObjectURL(blob);
+          try {
+            onClip(i);
+            audio.src = url;
+            const ended = new Promise((ok, no) => {
+              audio.onended = ok;
+              audio.onpause = () => { if (run !== mine) ok(); };
+              audio.onerror = () => no(new Error('The narration could not be played.'));
+            });
+            await audio.play();
+            await ended;
+          } finally {
+            URL.revokeObjectURL(url);
+          }
+          if (run !== mine) return;
+        }
+      } catch (e) {
+        if (run === mine) msg.textContent = e.message;
+      }
+      if (run === mine) stop();
+    },
+  };
+})();
+
+// The server writes stories as cards come in; this fetches the latest, or waits for it.
+async function ensureStory() {
+  const b = current();
+  if (b.story || b.cards.length < 2 || b.example) return;
+  $('storyMsg').textContent = 'Writing your story…';
+  try {
+    putBook((await apiJSON(`/books/${b.id}/story`, { method: 'POST', body: { ifMissing: true } })).book);
+    if (current().id === b.id) render();
+  } catch (e) {
+    if (current().id === b.id) $('storyMsg').textContent = e.message;
+  }
+}
+
+function setView(v) {
+  view = v;
+  player.stop();
+  renderStory();
+  if (v === 'collage') api(`/books/${current().id}/collage`, { method: 'POST' }).catch(() => {});
+}
+$('asStory').addEventListener('click', () => setView('story'));
+$('asCollage').addEventListener('click', () => setView('collage'));
+
+function renderCollage(b) {
+  const tile = (c, cls, ...kids) => h('button', { class: 'tile ' + cls, type: 'button', onclick: () => openCard(c.id) }, kids);
+  $('collage').replaceChildren(...b.cards.flatMap((c) => [
+    c.passage && tile(c, 'quote', c.passage),
+    tile(c, '', c.thumb && h('img', { src: c.thumb, alt: '' }), h('span', null, c.takeaway), c.page && h('small', { class: 'muted' }, pageLabel(c.page))),
+    c.turns[0] && tile(c, 'ask', h('small', null, 'You asked'), h('span', null, c.turns[0].q)),
+  ].filter(Boolean)));
+}
+
+function renderStory() {
+  const b = current(), ctl = [];
+  player.stop();
+  $('storyHead').replaceChildren(...bookHead(b, 'Your takeaways as a short story').filter(Boolean));
+  const build = (label) => h('button', { class: 'btn' + (b.story ? '' : ' primary'), type: 'button', onclick: (e) =>
+    { player.stop(); return busy(e.currentTarget, 'Writing…', $('storyMsg'), async () => {
+      putBook((await apiJSON(`/books/${b.id}/story`, { method: 'POST' })).book);
+      render();
+    }); } }, label);
+  $('asStory').setAttribute('aria-pressed', String(view === 'story'));
+  $('asCollage').setAttribute('aria-pressed', String(view === 'collage'));
+  $('collage').hidden = view !== 'collage';
+  renderCollage(b);
+  $('slides').hidden = !b.story || view !== 'story';
+  $('slides').replaceChildren(...(b.story || []).map((s, i) =>
+    h('div', { class: 'slide', lang: b.storyLanguage }, h('div', { class: 'n' }, `${i + 1} / ${b.story.length}`), h('h3', null, h('span', null, s.title)), h('p', null, s.body))));
+  if (b.story) {
+    const play = h('button', { class: 'btn primary', type: 'button', onclick: () => {
+      if (player.owner === play) return player.stop();
+      const show = view === 'story' ? goSlide : (i) => { const t = $('collage').children; t[Math.floor((i * t.length) / b.story.length)]?.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
+      return player.start(play, b.story.map((_, i) => `/books/${b.id}/story/${i}/audio`), $('storyMsg'), show);
+    } }, 'Listen');
+    if (view === 'story') {
+      ctl.push(
+        h('button', { class: 'btn', type: 'button', onclick: () => stepSlide(-1) }, 'Previous'),
+        h('button', { class: 'btn', type: 'button', onclick: () => stepSlide(1) }, 'Next'));
+    }
+    ctl.push(play);
+    if (!b.example) ctl.push(build('Rebuild'));
+  } else if (b.cards.length >= 2) ctl.push(build('Build the story'));
+  $('storyMsg').textContent = !b.story && b.cards.length < 2 ? 'Add at least two cards to this book, then build its story.' : '';
+  $('storyCtl').replaceChildren(...ctl);
+}
+$('slides').addEventListener('keydown', (e) => {
+  const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (d) { stepSlide(d); e.preventDefault(); }
+});
+
+/* ---------- quiz ---------- */
+function renderQuizHead(b) {
+  const n = b.stats.right + b.stats.wrong;
+  $('quizHead').replaceChildren(...bookHead(b, n ? `${b.stats.right} right of ${n} answered so far` : 'Recall beats rereading').filter(Boolean));
+}
+
+function renderQuiz() {
+  const b = current();
+  renderQuizHead(b);
+  $('quiz').replaceChildren(...(b.quiz || []).map((q, qi) => {
+    const why = h('p', { class: 'why', hidden: true });
+    let answered = false;
+    const opts = q.options.map((o, oi) => h('button', { class: 'opt', type: 'button', onclick: async () => {
+      if (answered) return;
+      answered = true;
+      const ok = oi === q.answer;
+      opts[oi].classList.add(ok ? 'right' : 'wrong');
+      opts[q.answer].classList.add('right');
+      why.textContent = (ok ? 'Correct. ' : 'Not this time. ') + q.why;
+      why.hidden = false;
+      try {
+        b.stats = (await apiJSON(`/books/${b.id}/quiz/answer`, { method: 'POST', body: { question: q.q, option: o } })).stats;
+        if (current() === b) renderQuizHead(b);
+      } catch (e) { $('quizMsg').textContent = e.message; }
+    } }, o));
+    return h('div', { class: 'q' }, h('h3', null, `${qi + 1}. ${q.q}`), opts, why);
+  }));
+  const ctl = [];
+  if (b.cards.length >= 2 && !(b.example && b.quiz)) {
+    ctl.push(h('button', { class: 'btn' + (b.quiz ? '' : ' primary'), type: 'button', onclick: (e) => busy(e.currentTarget, 'Writing questions…', $('quizMsg'), async () => {
+      putBook((await apiJSON(`/books/${b.id}/quiz`, { method: 'POST' })).book);
+      render();
+    }) }, b.quiz ? 'New questions' : 'Quiz me'));
+  }
+  $('quizMsg').textContent = !b.quiz && b.cards.length < 2 ? 'Add at least two cards to this book, then make a quiz.' : '';
+  $('quizCtl').replaceChildren(...ctl);
+}
+
+/* ---------- about you ---------- */
+function renderAbout(msgText = '') {
+  const msg = h('p', { class: 'msg', role: 'status' }, msgText);
+  const run = async (path, opts) => {
+    try { memories = (await apiJSON(path, opts)).memories; renderAbout(); } catch (e) { msg.textContent = e.message; }
+  };
+  const input = h('input', { type: 'text', 'aria-label': 'Something about you', maxlength: 140, placeholder: 'For example: I manage a small team and love cricket' });
+  const add = () => input.value.trim() && run('/memories', { method: 'POST', body: { fact: input.value } });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
+  $('aboutBody').replaceChildren(
+    h('h2', null, 'What Afterpage knows about you'),
+    h('p', { class: 'muted', style: 'margin:0' }, 'It uses this, and the books on your shelf, to explain things the way a friend would. It also adds what it picks up from your questions. Remove anything you like.'),
+    h('div', null, memories.length ? memories.map((m) => h('div', { class: 'memory' }, h('span', null, m.fact), h('button', { class: 'link', type: 'button', 'aria-label': 'Forget: ' + m.fact, onclick: () => run('/memories/' + m.id, { method: 'DELETE' }) }, 'Forget'))) : h('p', { class: 'muted' }, 'Nothing yet.')),
+    h('div', { class: 'detailask' }, input, h('button', { class: 'btn primary', type: 'button', onclick: add }, 'Add')),
+    msg,
+    h('button', { class: 'btn', type: 'button', onclick: () => $('about').close() }, 'Close'));
+}
+$('aboutBtn').addEventListener('click', () => { renderAbout(); $('about').showModal(); });
+
+/* ---------- start ---------- */
+$('lang').addEventListener('change', async (e) => {
+  try {
+    await api('/settings', { method: 'PUT', body: { language: e.target.value } });
+    e.target.dataset.saved = e.target.value;
+  } catch (err) {
+    e.target.value = e.target.dataset.saved;
+    alert(err.message);
+  }
+});
+
+try {
+  const s = await apiJSON('/state');
+  books = s.books;
+  memories = s.memories;
+  currentId = localStorage.getItem('afterpage.book');
+  if (!books.some((b) => b.id === currentId)) currentId = books[0].id;
+  $('lang').replaceChildren(...s.languages.map((l) => h('option', { value: l.code, selected: l.code === s.language }, l.name)));
+  $('lang').dataset.saved = s.language;
+  select(currentId);
+  addEventListener('hashchange', route);
+  route();
+} catch (e) {
+  $('shelfMsg').textContent = e.message;
+}

@@ -465,9 +465,6 @@ function renderDeck() {
 }
 
 /* ---------- story ---------- */
-const slideIndex = () => Math.round($('slides').scrollLeft / Math.max(1, $('slides').clientWidth));
-const goSlide = (i) => $('slides').children[i]?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-const stepSlide = (d) => goSlide(Math.min($('slides').children.length - 1, Math.max(0, slideIndex() + d)));
 
 const player = (() => {
   // A short silent clip: playing it inside a tap lets iOS play the real audio after it has loaded.
@@ -554,7 +551,7 @@ $('asCollage').addEventListener('click', () => setView('collage'));
 $('asSummary').addEventListener('click', () => setView('summary'));
 
 function renderCollage(b) {
-  const tile = (c, cls, ...kids) => h('button', { class: 'tile ' + cls, type: 'button', onclick: () => openCard(c.id) }, kids);
+  const tile = (c, cls, ...kids) => h('button', { class: 'tile ' + cls, type: 'button', 'data-card': c.id, onclick: () => openCard(c.id) }, kids);
   $('collage').replaceChildren(...b.cards.flatMap((c) => [
     c.passage && tile(c, 'quote', c.passage),
     tile(c, '', c.thumb && h('img', { src: c.thumb, alt: '' }), h('span', null, c.takeaway), c.page && h('small', { class: 'muted' }, pageLabel(c.page))),
@@ -563,6 +560,25 @@ function renderCollage(b) {
 }
 
 /* ---------- summary ---------- */
+// Cards in the order the passage first cites them, which is their footnote number.
+const cited = (b) => [...new Set(b.summary.passage.flatMap((p) => p.cards))].map((id) => b.cards.find((c) => c.id === id)).filter(Boolean);
+const kindOf = (c) => (c.passage ? 'marked line' : c.turns[0] ? 'your question' : c.thumb ? 'photo' : c.note ? 'your note' : 'card');
+
+// The parts narration reads in turn: the core line, the passage, the things to remember, the thing to try.
+function onePage(b) {
+  const s = b.summary, num = new Map(cited(b).map((c, i) => [c.id, i + 1]));
+  const mark = (id) => num.has(id) && h('button', { class: 'fn', type: 'button', lang: 'en', 'aria-label': `Open card ${num.get(id)}`, onclick: () => openCard(id) }, String(num.get(id)));
+  return [
+    h('div', { class: 'line' }, h('small', { class: 'kicker', lang: 'en' }, 'In one line'), h('p', null, h('span', null, s.line))),
+    h('p', { class: 'passage-text' }, s.passage.flatMap((p) => [p.text, ...p.cards.map(mark), ' '])),
+    s.remember.length > 0 && h('div', { class: 'remember' }, h('b', { lang: 'en' }, `${s.remember.length} things to remember`), h('ol', null, s.remember.map((t) => h('li', null, t)))),
+    s.try && h('div', { class: 'try' }, h('b', { lang: 'en' }, 'Try this week'), h('p', null, s.try)),
+  ].filter(Boolean);
+}
+
+const footnotes = (b) => h('ol', { class: 'notes', lang: 'en' }, cited(b).map((c) =>
+  h('li', null, h('button', { type: 'button', onclick: () => openCard(c.id), title: c.takeaway }, [c.page && pageLabel(c.page), kindOf(c)].filter(Boolean).join(' · ')))));
+
 // A summary focus recording whose voice button is gone or out of sight cannot be stopped by the reader, so it is finished now.
 function finishHiddenRecording() {
   if (recorder?.btn.dataset.summary && (!recorder.btn.isConnected || view !== 'summary' || $('v-story').hidden)) recorder.rec.stop();
@@ -581,15 +597,7 @@ function renderSummary(b, ctl) {
     box.replaceChildren(h('p', { class: 'muted', style: 'margin:0' }, 'Save at least two cards from this book: mark lines and snap the page, paste a screenshot, or ask about a page. Then write its summary.'));
     return;
   }
-  const byId = new Map(b.cards.map((c) => [c.id, c]));
-  const parts = (b.summary?.sections || []).map((s, i) => {
-    const used = s.cards.map((id) => byId.get(id)).filter(Boolean);
-    return h('div', { class: 'card part', lang: b.summary.language }, h('h3', null, s.title), h('p', null, s.body),
-      used.length && h('div', { class: 'from', lang: 'en' }, h('small', { class: 'muted' }, 'From your cards'),
-        ...used.map((c) => h('button', { class: 'src', type: 'button', title: c.takeaway, onclick: () => openCard(c.id) },
-          c.thumb ? h('img', { src: c.thumb, alt: '' }) : h('span', { class: 'q' }, c.turns[0] ? '?' : '“'),
-          h('span', null, c.page ? pageLabel(c.page) : c.takeaway.split(/\s+/).slice(0, 3).join(' ') + '…')))));
-  });
+  const parts = b.summary ? onePage(b) : [];
   const focus = h('input', { type: 'text', id: 'summaryFocus', maxlength: 500, value: focusOf[b.id] ?? b.summary?.focus ?? '',
     placeholder: 'Optional: what to focus on, e.g. using it with my team', oninput: () => { focusOf[b.id] = focus.value; } });
   const live = h('span', { class: 'muted' });
@@ -603,7 +611,7 @@ function renderSummary(b, ctl) {
   const ask = h('div', { class: 'field' }, h('label', { for: 'summaryFocus' }, 'Anything to focus on?'), h('div', { class: 'detailask' }, focus, mic), live);
   box.replaceChildren(...[
     b.summary && !b.summaryCurrent && h('p', { class: 'muted', style: 'margin:0' }, 'Your cards changed after this was written. Write it again to include them.'),
-    ...parts,
+    b.summary && h('article', { class: 'onepage', lang: b.summary.language }, parts, footnotes(b)),
     ask,
   ].filter(Boolean));
   const write = h('button', { class: 'btn' + (b.summary && b.summaryCurrent ? '' : ' primary'), type: 'button', id: 'writeSummary', 'data-few': b.cards.length < 2 ? '1' : '0', disabled: pending > 0 || writingSummary || b.cards.length < 2, onclick: async () => {
@@ -622,9 +630,14 @@ function renderSummary(b, ctl) {
   if (b.summary) {
     const play = h('button', { class: 'btn primary', type: 'button', onclick: () => {
       if (player.owner === play) return player.stop();
-      return player.start(play, b.summary.sections.map((_, i) => `/books/${b.id}/summary/${i}/audio`), msg, (i) => {
+      return player.start(play, parts.map((_, i) => `/books/${b.id}/summary/${i}/audio`), msg, (i) => {
+        parts[0].parentElement.classList.add('playing');
         parts.forEach((p, k) => p.classList.toggle('now', k === i));
         parts[i]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }).finally(() => {
+        if (player.owner === play) return;
+        parts[0].parentElement.classList.remove('playing');
+        parts.forEach((p) => p.classList.remove('now'));
       });
     } }, 'Play the summary');
     ctl.push(play);
@@ -632,10 +645,50 @@ function renderSummary(b, ctl) {
   ctl.push(write);
 }
 
+// Where in the book a beat sits, from the pages of the cards it draws on.
+function pagesOf(cards) {
+  const pages = [...new Set(cards.map((c) => c.page).filter(Boolean))];
+  if (pages.length > 1 && pages.every((p) => /^\d+$/.test(p))) return `pp. ${Math.min(...pages)}–${Math.max(...pages)}`;
+  return pages[0] ? pageLabel(pages[0]) : '';
+}
+
+// A snapped card inside the story: its photo, the line the reader marked, and their own note.
+const snap = (c) => h('button', { class: 'snap', type: 'button', lang: 'en', onclick: () => openCard(c.id), 'aria-label': 'Open card: ' + c.takeaway },
+  c.thumb && h('img', { src: c.thumb, alt: '' }),
+  h('span', { class: 'said' },
+    c.passage ? h('q', null, c.passage) : c.turns[0] ? h('span', null, h('small', null, 'You asked '), c.turns[0].q) : h('span', null, c.takeaway),
+    c.note && h('small', { class: 'note' }, c.note)));
+
+function renderJourney(b) {
+  const s = b.story, byId = new Map(b.cards.map((c) => [c.id, c]));
+  const used = s.beats.flatMap((x) => x.cards).filter((id) => byId.has(id));
+  // A card is shown at its first beat only, and a page label only where it changes.
+  const shown = new Set();
+  let lastWhere = '';
+  const steps = s.beats.map((beat, i) => {
+    const cards = beat.cards.map((id) => byId.get(id)).filter(Boolean);
+    const fresh = cards.filter((c) => !shown.has(c.id) && shown.add(c.id));
+    const where = pagesOf(cards);
+    const label = where === lastWhere ? '' : where;
+    lastWhere = where || lastWhere;
+    return h('li', { class: 'beat', style: `--i:${i}` }, h('div', { class: 'where', lang: 'en' }, label),
+      h('div', { class: 'body' }, h('p', null, beat.text), fresh.length > 0 && h('div', { class: 'snaps' }, fresh.map(snap))));
+  });
+  const here = h('li', { class: 'beat here', style: `--i:${steps.length}` }, h('div', { class: 'where', lang: 'en' }, b.bookmark ? markText(b.bookmark) : ''),
+    h('div', { class: 'body' }, h('b', { lang: 'en' }, b.finished ? 'You finished the book' : 'You are here'), s.next && h('p', null, s.next)));
+  const kept = new Set(used).size;
+  $('journey').lang = b.storyLanguage || 'en';
+  $('journey').replaceChildren(
+    h('header', null, h('small', { class: 'kicker', lang: 'en' }, 'Your reading journey'), h('h3', null, h('span', null, s.title)),
+      h('small', { class: 'muted', lang: 'en' }, `Connecting ${kept} of your ${b.cards.length} cards`)),
+    h('ol', { class: 'path' }, steps, here));
+  return [...steps, ...(s.next ? [here] : [])];
+}
+
 function renderStory() {
   const b = current(), ctl = [];
   player.stop();
-  $('storyHead').replaceChildren(...bookHead(b, { story: 'Your takeaways as a short story', collage: 'Everything you kept', summary: 'The book as you read it' }[view]).filter(Boolean));
+  $('storyHead').replaceChildren(...bookHead(b, { story: 'How your reading connected', collage: 'Everything you kept', summary: 'The book as you read it' }[view]).filter(Boolean));
   const build = (label) => h('button', { class: 'btn' + (b.story ? '' : ' primary'), type: 'button', onclick: (e) =>
     { player.stop(); return busy(e.currentTarget, 'Writing…', $('storyMsg'), async () => {
       putBook((await apiJSON(`/books/${b.id}/story`, { method: 'POST' })).book);
@@ -647,7 +700,7 @@ function renderStory() {
   $('summary').hidden = view !== 'summary';
   $('collage').hidden = view !== 'collage';
   renderCollage(b);
-  $('slides').hidden = !b.story || view !== 'story';
+  $('journey').hidden = !b.story || view !== 'story';
   if (view === 'summary') {
     renderSummary(b, ctl);
     $('storyCtl').replaceChildren(...ctl);
@@ -655,29 +708,36 @@ function renderStory() {
     return;
   }
   finishHiddenRecording();
-  $('slides').replaceChildren(...(b.story || []).map((s, i) =>
-    h('div', { class: 'slide', lang: b.storyLanguage }, h('div', { class: 'n' }, `${i + 1} / ${b.story.length}`), h('h3', null, h('span', null, s.title)), h('p', null, s.body))));
   if (b.story) {
+    const parts = renderJourney(b);
+    const follow = (i) => {
+      if (view === 'story') {
+        $('journey').classList.add('playing');
+        parts[0].parentElement.classList.add('playing');
+        parts.forEach((p, k) => p.classList.toggle('now', k === i));
+        parts[i]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else {
+        const id = b.story.beats[i]?.cards[0];
+        if (id) $('collage').querySelector(`[data-card="${id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    };
     const play = h('button', { class: 'btn primary', type: 'button', onclick: () => {
       if (player.owner === play) return player.stop();
-      const show = view === 'story' ? goSlide : (i) => { const t = $('collage').children; t[Math.floor((i * t.length) / b.story.length)]?.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
-      return player.start(play, b.story.map((_, i) => `/books/${b.id}/story/${i}/audio`), $('storyMsg'), show);
+      return player.start(play, parts.map((_, i) => `/books/${b.id}/story/${i}/audio`), $('storyMsg'), follow).finally(() => {
+        if (player.owner === play) return;
+        $('journey').classList.remove('playing');
+        parts.forEach((p) => p.classList.remove('now'));
+      });
     } }, 'Play the story');
-    if (view === 'story') {
-      ctl.push(
-        h('button', { class: 'btn', type: 'button', onclick: () => stepSlide(-1) }, 'Previous'),
-        h('button', { class: 'btn', type: 'button', onclick: () => stepSlide(1) }, 'Next'));
-    }
     ctl.push(play);
-    if (!b.example) ctl.push(build('Rebuild'));
-  } else if (b.cards.length >= 2) ctl.push(build('Build the story'));
-  $('storyMsg').textContent = !b.story && b.cards.length < 2 ? 'Add at least two cards to this book, then build its story.' : '';
+    if (!b.example) ctl.push(build('Write it again'));
+  } else {
+    $('journey').replaceChildren();
+    if (b.cards.length >= 2) ctl.push(build('Write my story'));
+  }
+  $('storyMsg').textContent = !b.story && b.cards.length < 2 ? 'Add at least two cards to this book, then write its story.' : '';
   $('storyCtl').replaceChildren(...ctl);
 }
-$('slides').addEventListener('keydown', (e) => {
-  const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-  if (d) { stepSlide(d); e.preventDefault(); }
-});
 
 /* ---------- quiz ---------- */
 function renderQuizHead(b) {

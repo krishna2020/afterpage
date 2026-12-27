@@ -16,17 +16,17 @@ const calls: { path: string; body: any }[] = [];
 let status = 200;
 let duringChat: (() => Promise<void>) | null = null;
 let card: any;
-let storySlides: any[][];
+let storyReplies: any[];
 let intent: any;
 let learned: string[];
 let marked: string[];
-let summarySections: any[];
-const goodSummary = [{ title: 'Ideas', body: 'What you kept.', cards: [1, 2, 9] }, { title: 'Try', body: 'Start small.', cards: [2] }];
+let summaryReply: any;
+const goodSummary = { line: 'Explain it to keep it.', passage: [{ text: 'What you kept.', cards: [1, 2, 9] }, { text: 'Start small.', cards: [2] }], remember: ['Explain it', 'Pause', 'Go daily', 'Too many'], try: 'Teach one page.' };
 const goodCard = { book_title: 'Deep Work', author: 'Cal Newport', page: '42', passage: 'What you explain, you keep.', takeaway: 'Explain it.', tags: ['a', 'b', 'c', 'd'], error: '' };
 
-const english = [{ title: 'Start', body: 'One.' }, { title: 'End', body: 'Two.' }];
-const telugu = [{ title: 'మొదలు', body: 'ఒకటి.' }, { title: 'ముగింపు', body: 'రెండు.' }];
-const dots = [{ title: '...', body: '...' }, { title: '...', body: '...' }];
+const english = { title: 'Start', beats: [{ text: 'One.', cards: [1, 1, 9] }, { text: 'Two.', cards: [2] }], next: 'Watch for more.' };
+const telugu = { title: 'మొదలు', beats: [{ text: 'ఒకటి.', cards: [1] }, { text: 'రెండు.', cards: [2] }], next: 'ముగింపు.' };
+const dots = { title: '...', beats: [{ text: '...', cards: [1] }, { text: '...', cards: [2] }], next: '...' };
 
 const sarvam = http.createServer(async (req, res) => {
   const chunks: Buffer[] = [];
@@ -49,8 +49,8 @@ const sarvam = http.createServer(async (req, res) => {
     followup: { answer: 'More simply, this.' },
     learned: { learned },
     marks: { marked },
-    summary: { sections: summarySections },
-    story: { slides: storySlides.length > 1 ? storySlides.shift() : storySlides[0] },
+    summary: summaryReply,
+    story: storyReplies.length > 1 ? storyReplies.shift() : storyReplies[0],
     quiz: { questions: [{ q: 'Which?', options: ['right', 'x', 'y', 'z'], answer: 0, why: 'Because.' }, { q: 'Bad', options: ['only'], answer: 3, why: '' }, { q: 'Blanks', options: ['', '...', '....', '.....'], answer: 0, why: '' }, { q: 'Twins', options: ['a', 'a', 'b', 'c'], answer: 0, why: '' }] },
   }[body.response_format.json_schema.name as 'card'];
   send({ choices: [{ message: { content: JSON.stringify(reply) } }], usage: {} });
@@ -66,7 +66,7 @@ before(async () => {
   ({ openStore } = await import('../server/db.ts'));
 });
 after(() => { sarvam.close(); });
-beforeEach(() => { calls.length = 0; status = 200; duringChat = null; card = goodCard; storySlides = [english]; intent = { intent: 'note', book_title: '', page: '', chapter: '' }; learned = []; marked = []; summarySections = goodSummary; });
+beforeEach(() => { calls.length = 0; status = 200; duringChat = null; card = goodCard; storyReplies = [english]; intent = { intent: 'note', book_title: '', page: '', chapter: '' }; learned = []; marked = []; summaryReply = goodSummary; });
 
 const photo = () => sharp({ create: { width: 60, height: 40, channels: 3, background: '#fff' } }).jpeg().toBuffer();
 
@@ -97,6 +97,24 @@ test('a new reader starts with the example book', async () => {
   assert.equal(state.books.length, 1);
   assert.equal(state.books[0].example, true);
   assert.equal(state.books[0].cards.length, 4);
+  const { story, cards } = state.books[0];
+  assert.deepEqual(story.beats.map((b: any) => b.cards[0]), [...cards].map((c: any) => c.id), 'each beat names its card in this reader\'s copy');
+});
+
+test('a story names the cards each beat draws on, and narrates each beat then the closing line', async () => {
+  const r = await reader();
+  await r.addCard();
+  const book = (await r.addCard()).body.book;
+  const story = (await r.req(`/books/${book.id}/story`, 'POST')).body.book.story;
+  const [first, second] = [...book.cards].reverse().map((c: any) => c.id); // cards are numbered in reading order
+  assert.deepEqual(story.beats.map((b: any) => b.cards), [[first], [second]], 'repeated and unknown card numbers are dropped');
+  assert.equal(story.next, 'Watch for more.');
+  assert.match(promptOf('story'), /"n":1,"page":"42"/);
+  assert.equal((await r.req(`/books/${book.id}/story/2/audio`)).status, 200);
+  assert.equal(calls.at(-1)!.body.text, 'Watch for more.');
+  await r.req(`/books/${book.id}/story/0/audio`);
+  assert.equal(calls.at(-1)!.body.text, 'Start. One.');
+  assert.equal((await r.req(`/books/${book.id}/story/3/audio`)).status, 404);
 });
 
 test('snap to card: detected title, tags capped, second card joins the same book', async () => {
@@ -141,7 +159,7 @@ test('story and quiz need two cards, and are dropped when cards change', async (
   const id = (await r.addCard()).body.book.id;
   assert.equal((await r.req(`/books/${id}/story`, 'POST')).status, 400);
   await r.addCard();
-  assert.equal((await r.req(`/books/${id}/story`, 'POST')).body.book.story.length, 2);
+  assert.equal((await r.req(`/books/${id}/story`, 'POST')).body.book.story.beats.length, 2);
   const quiz = (await r.req(`/books/${id}/quiz`, 'POST')).body.book.quiz;
   assert.equal(quiz.length, 1);
   assert.equal(quiz[0].options[quiz[0].answer], 'right');
@@ -174,7 +192,7 @@ test('language changes the prompt and the narration voice', async () => {
   const r = await reader();
   assert.equal((await r.req('/settings', 'PUT', { language: 'xx' })).status, 400);
   await r.req('/settings', 'PUT', { language: 'te-IN' });
-  storySlides = [telugu];
+  storyReplies = [telugu];
   await r.addCard();
   const id = (await r.addCard()).body.book.id;
   await r.req(`/books/${id}/story`, 'POST');
@@ -191,9 +209,9 @@ test('a placeholder story is retried once, then refused', async () => {
   await r.req('/settings', 'PUT', { language: 'te-IN' });
   await r.addCard();
   const id = (await r.addCard()).body.book.id;
-  storySlides = [dots, telugu];
-  assert.equal((await r.req(`/books/${id}/story`, 'POST')).body.book.story[0].title, 'మొదలు');
-  storySlides = [english];
+  storyReplies = [dots, telugu];
+  assert.equal((await r.req(`/books/${id}/story`, 'POST')).body.book.story.title, 'మొదలు');
+  storyReplies = [english];
   assert.equal((await r.req(`/books/${id}/story`, 'POST')).status, 502);
 });
 
@@ -332,10 +350,10 @@ test('stories are written in the background and shared with a waiting request', 
   const r = await reader(createApp(openStore(':memory:'), 'gemma4'));
   await r.talk();
   const id = (await r.talk()).body.book.id;
-  assert.equal((await r.req(`/books/${id}/story`, 'POST')).body.book.story.length, 2);
+  assert.equal((await r.req(`/books/${id}/story`, 'POST')).body.book.story.beats.length, 2);
   const stories = () => calls.filter((c) => c.body?.response_format?.json_schema.name === 'story').length;
   assert.equal(stories(), 1);
-  assert.equal((await r.req(`/books/${id}/story`, 'POST', { ifMissing: true })).body.book.story.length, 2);
+  assert.equal((await r.req(`/books/${id}/story`, 'POST', { ifMissing: true })).body.book.story.beats.length, 2);
   assert.equal(stories(), 1, 'a finished story is reused');
   await r.req(`/books/${id}/story`, 'POST');
   assert.equal(stories(), 2, 'Rebuild writes another');
@@ -472,6 +490,28 @@ test('a cross-site form cannot switch a browser to another shelf', async () => {
   assert.equal(rotate.status, 400, 'a cross-site form cannot replace a key either');
 });
 
+test('a story stored as slides or a summary stored as sections counts as none, and the example book gets the journey', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'afterpage-'));
+  try {
+    const file = path.join(dir, 'slides.db');
+    const store = openStore(file);
+    const { user } = store.createUser();
+    const own = store.addBook(user.id, 'Deep Work', '', 'physical').id;
+    store.close();
+    const raw = new DatabaseSync(file);
+    raw.prepare('UPDATE books SET story = ?, summary = ?').run(JSON.stringify([{ title: 'Start', body: 'One.' }]), JSON.stringify({ language: 'en-IN', focus: '', sections: [] }));
+    raw.close();
+    const reopened = openStore(file);
+    const [example] = reopened.books(user.id).filter((b) => b.example);
+    assert.deepEqual(example.story!.beats.map((b) => b.cards[0]), example.cards.map((c) => c.id));
+    assert.equal(reopened.book(user.id, own)!.story, null);
+    assert.equal(reopened.book(user.id, own)!.summary, null);
+    reopened.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('readers from a database made before sessions keep their shelf', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'afterpage-'));
   try {
@@ -505,19 +545,24 @@ test('a summary is written from the book cards, points back to them, and can be 
   const { book } = (await r.addCard({ title: 'Deep Work', note: 'this is how I study' })).body;
   const ids = book.cards.map((c: any) => c.id);
   const done = (await r.req(`/books/${book.id}/summary`, 'POST', { focus: ' for exams ' })).body.book;
-  assert.deepEqual(done.summary.sections.map((s: any) => s.cards.length), [2, 1]);
-  assert.ok(done.summary.sections[0].cards.every((id: string) => ids.includes(id)));
+  assert.deepEqual(done.summary.passage.map((s: any) => s.cards.length), [2, 1]);
+  assert.ok(done.summary.passage[0].cards.every((id: string) => ids.includes(id)));
+  assert.equal(done.summary.line, 'Explain it to keep it.');
+  assert.equal(done.summary.remember.length, 3);
   assert.equal(done.summary.focus, 'for exams');
   assert.equal(done.summaryCurrent, true);
   const sent = JSON.stringify(calls.find((c) => c.body?.response_format?.json_schema.name === 'summary')!.body);
   assert.match(sent, /this is how I study/);
   assert.match(sent, /for exams/);
   assert.equal((await r.req(`/books/${book.id}/summary/1/audio`)).status, 200);
-  assert.equal((await r.req(`/books/${book.id}/summary/5/audio`)).status, 404);
+  assert.equal(calls.at(-1)!.body.text, 'What you kept. Start small.', 'the passage is read as one clip');
+  assert.equal((await r.req(`/books/${book.id}/summary/3/audio`)).status, 200);
+  assert.equal(calls.at(-1)!.body.text, 'Teach one page.');
+  assert.equal((await r.req(`/books/${book.id}/summary/4/audio`)).status, 404);
 
   const more = (await r.addCard({ title: 'Deep Work' })).body.book;
   assert.equal(more.summaryCurrent, false);
-  assert.equal(more.summary.sections.length, 2);
+  assert.equal(more.summary.passage.length, 2);
 });
 
 test('a summary needs two cards, refuses empty replies, and stays private', async () => {
@@ -526,11 +571,11 @@ test('a summary needs two cards, refuses empty replies, and stays private', asyn
   const { book } = (await r.addCard()).body;
   assert.equal((await r.req(`/books/${book.id}/summary`, 'POST', {})).status, 400);
   await r.addCard({ title: 'Deep Work' });
-  summarySections = [{ title: '...', body: '...', cards: [1] }];
+  summaryReply = { ...goodSummary, line: '...' };
   assert.equal((await r.req(`/books/${book.id}/summary`, 'POST', {})).status, 502);
-  summarySections = [{ title: 'No source', body: 'Made up.', cards: [] }, { title: 'Wrong source', body: 'Also made up.', cards: [9] }];
+  summaryReply = { ...goodSummary, passage: [{ text: 'Made up.', cards: [] }, { text: 'Also made up.', cards: [9] }] };
   assert.equal((await r.req(`/books/${book.id}/summary`, 'POST', {})).status, 502);
-  summarySections = goodSummary;
+  summaryReply = goodSummary;
   assert.equal((await other.req(`/books/${book.id}/summary`, 'POST', {})).status, 404);
   assert.equal((await r.req(`/books/${book.id}/summary`, 'POST', {})).status, 200);
   assert.equal((await other.req(`/books/${book.id}/summary/0/audio`)).status, 404);

@@ -2,21 +2,23 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { EXAMPLE } from './example.ts';
+import { EXAMPLE, exampleStory } from './example.ts';
 import type { Language } from './language.ts';
 import { newRecoveryCode, normaliseRecoveryCode } from './recovery.ts';
 
-export type Slide = { title: string; body: string };
+// A book's cards told as one connected story; each beat names the cards it draws on, by id.
+export type Story = { title: string; beats: { text: string; cards: string[] }[]; next: string };
 export type Question = { q: string; options: string[]; answer: number; why: string };
 export type Turn = { q: string; a: string; language: Language };
 export type Card = { id: string; page: string; passage: string; takeaway: string; tags: string[]; note: string; thumb: string; ts: number; turns: Turn[] };
 export type Format = 'physical' | 'digital';
 export type Bookmark = { page: string; chapter: string; ts: number };
-// A summary written from a book's cards, each section naming the cards it draws on.
-export type Summary = { language: Language; focus: string; sections: { title: string; body: string; cards: string[] }[] };
+// The book on one page, written from its cards: a core line, a short passage whose sentences name the cards they draw on, things to remember and one thing to try.
+export type SummaryPage = { line: string; passage: { text: string; cards: string[] }[]; remember: string[]; try: string };
+export type Summary = { language: Language; focus: string } & SummaryPage;
 export type Book = {
   id: string; title: string; author: string; example: boolean; format: Format; finished: boolean; bookmark: Bookmark | null; cards: Card[];
-  story: Slide[] | null; storyLanguage: Language | null; quiz: Question[] | null; summary: Summary | null; summaryCurrent: boolean; stats: { right: number; wrong: number };
+  story: Story | null; storyLanguage: Language | null; quiz: Question[] | null; summary: Summary | null; summaryCurrent: boolean; stats: { right: number; wrong: number };
 };
 export type User = { id: string; language: Language };
 export type EventKind = 'card_added' | 'card_opened' | 'question_asked' | 'answer_played' | 'collage_opened' | 'bookmarked' | 'story_built' | 'story_played' | 'quiz_built' | 'quiz_right' | 'quiz_wrong' | 'summary_built' | 'summary_played';
@@ -59,6 +61,18 @@ const COLUMNS: [table: string, column: string, type: string][] = [
 export const UNSORTED = 'Unsorted pages';
 const MAX_MEMORIES = 40;
 
+// A stored story without beats is a slide list, which the journey view cannot show, so it counts as no story.
+const asStory = (raw: string | null): Story | null => {
+  const s = raw ? JSON.parse(raw) : null;
+  return s && Array.isArray(s.beats) ? s : null;
+};
+
+// A stored summary made of sections has no core line, which the one-page view cannot show, so it counts as no summary.
+const asSummary = (raw: string | null): Summary | null => {
+  const s = raw ? JSON.parse(raw) : null;
+  return s && typeof s.line === 'string' && Array.isArray(s.passage) ? s : null;
+};
+
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
 export type Store = ReturnType<typeof openStore>;
@@ -76,6 +90,12 @@ export function openStore(file: string) {
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_recovery ON users(recovery_hash)');
   // Readers created before sessions existed keep their first browser's cookie. Runs once, so a revoked session stays revoked.
   if (!hadSessions) db.exec('INSERT OR IGNORE INTO sessions (token_hash, user_id, ts) SELECT token_hash, id, ts FROM users');
+
+  // An example book holding a slide list gets the journey story, naming that reader's copy of the cards.
+  for (const b of db.prepare("SELECT id FROM books WHERE example = 1 AND story LIKE '[%'").all() as { id: string }[]) {
+    const ids = (db.prepare('SELECT id FROM cards WHERE book_id = ? ORDER BY ts DESC, rowid DESC').all(b.id) as { id: string }[]).map((c) => c.id);
+    db.prepare('UPDATE books SET story = ? WHERE id = ?').run(JSON.stringify(exampleStory(ids)), b.id);
+  }
 
   const transaction = <A extends unknown[], R>(fn: (...a: A) => R) => (...a: A): R => {
     db.exec('BEGIN IMMEDIATE');
@@ -97,8 +117,8 @@ export function openStore(file: string) {
       id: b.id, title: b.title, author: b.author, example: !!b.example,
       format: b.format, finished: !!b.finished, bookmark: b.bookmark && JSON.parse(b.bookmark),
       cards: cards.map((c) => ({ ...c, tags: JSON.parse(c.tags), turns: JSON.parse(c.turns) })),
-      story: b.story && JSON.parse(b.story), storyLanguage: b.story_language, quiz: b.quiz && JSON.parse(b.quiz),
-      summary: b.summary && JSON.parse(b.summary), summaryCurrent: b.summary_rev === b.rev,
+      story: asStory(b.story), storyLanguage: b.story_language, quiz: b.quiz && JSON.parse(b.quiz),
+      summary: asSummary(b.summary), summaryCurrent: b.summary_rev === b.rev,
       stats: { right: count('quiz_right'), wrong: count('quiz_wrong') },
     };
   };
@@ -138,8 +158,9 @@ export function openStore(file: string) {
       db.prepare('INSERT INTO users (id, token_hash, language, ts) VALUES (?,?,?,?)').run(user.id, sha(token), user.language, now);
       db.prepare('INSERT INTO sessions VALUES (?,?,?)').run(sha(token), user.id, now);
       const id = randomUUID();
-      insertBook.run(id, user.id, EXAMPLE.title, EXAMPLE.author, 1, JSON.stringify(EXAMPLE.story), 'en-IN', JSON.stringify(EXAMPLE.quiz), now);
-      EXAMPLE.cards.forEach((c, i) => insertCard.run(randomUUID(), id, c.page, c.passage, c.takeaway, JSON.stringify(c.tags), '', '', null, now - i));
+      const cardIds = EXAMPLE.cards.map(() => randomUUID());
+      insertBook.run(id, user.id, EXAMPLE.title, EXAMPLE.author, 1, JSON.stringify(exampleStory(cardIds)), 'en-IN', JSON.stringify(EXAMPLE.quiz), now);
+      EXAMPLE.cards.forEach((c, i) => insertCard.run(cardIds[i], id, c.page, c.passage, c.takeaway, JSON.stringify(c.tags), '', '', null, now - i));
       return { user, token };
     }),
     userByToken: (token: string) =>
@@ -241,7 +262,7 @@ export function openStore(file: string) {
     photo: (cardId: string) => (db.prepare('SELECT photo FROM cards WHERE id = ?').get(cardId) as { photo: Uint8Array | null } | undefined)?.photo ?? null,
 
     // Both return false when cards changed after `rev` was read, so the result no longer matches them.
-    saveStory: (bookId: string, rev: number, s: Slide[], l: Language) =>
+    saveStory: (bookId: string, rev: number, s: Story, l: Language) =>
       db.prepare('UPDATE books SET story = ?, story_language = ? WHERE id = ? AND rev = ?').run(JSON.stringify(s), l, bookId, rev).changes > 0,
     // Kept when cards change afterwards (summaryCurrent then says it misses newer cards); never replaces one from newer cards.
     saveSummary: (bookId: string, rev: number, s: Summary) => void db.prepare('UPDATE books SET summary = ?, summary_rev = ? WHERE id = ? AND (summary_rev IS NULL OR summary_rev <= ?)').run(JSON.stringify(s), rev, bookId, rev),

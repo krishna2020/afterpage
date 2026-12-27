@@ -5,7 +5,7 @@ import { getCookie, setCookie } from 'hono/cookie';
 import { HTTPException } from 'hono/http-exception';
 import { answerMore, answerPage, learnFrom, makeCard, makeQuiz, makeStory, makeSummary, type PageReader, type Reader, readIntent, readMarks, readPage, usableMarks } from './ai.ts';
 import type { CardFields } from './card.ts';
-import { type Book, type Store, UNSORTED, type User } from './db.ts';
+import { type Book, type Store, type Story, type Summary, UNSORTED, type User } from './db.ts';
 import { isLanguage, type Language, LANGUAGES } from './language.ts';
 import { normalisePhoto, thumbnail } from './photo.ts';
 import { FatalError, speak, transcribe } from './sarvam.ts';
@@ -13,6 +13,10 @@ import { FatalError, speak, transcribe } from './sarvam.ts';
 type Env = { Variables: { user: User } };
 
 const spoken = (s: { title: string; body: string }) => `${s.title.replace(/[.?!।]+$/, '')}. ${s.body}`;
+// One clip per beat, the title read before the first, then the closing line.
+// One clip each for the core line, the passage, the things to remember and the thing to try, in the order they are shown.
+const summaryLines = (s: Summary) => [s.line, s.passage.map((p) => p.text).join(' '), s.remember.join('. '), s.try].filter(Boolean);
+const storyLines = (s: Story) => [...s.beats.map((b, i) => (i ? b.text : spoken({ title: s.title, body: b.text }))), ...(s.next ? [s.next] : [])];
 
 const fail = (status: 400 | 401 | 404 | 409 | 422, message: string) => new HTTPException(status, { message });
 
@@ -331,9 +335,9 @@ export function createApp(store: Store, reader: PageReader, { autoStory = true }
     latestSummary.set(b.id, key);
     let p = summarising.get(key);
     if (!p) {
-      p = makeSummary({ book: b, reader: readerOf(user), focus: wish, language: user.language }).then((sections) => {
+      p = makeSummary({ book: b, reader: readerOf(user), focus: wish, language: user.language }).then((page) => {
         if (latestSummary.get(b.id) !== key) return;
-        store.saveSummary(b.id, rev, { language: user.language, focus: wish, sections });
+        store.saveSummary(b.id, rev, { language: user.language, focus: wish, ...page });
         store.log(user.id, 'summary_built', b.id);
       }).finally(() => summarising.delete(key));
       summarising.set(key, p);
@@ -346,9 +350,9 @@ export function createApp(store: Store, reader: PageReader, { autoStory = true }
     const user = c.get('user');
     const b = ownBook(c);
     const n = Number(c.req.param('n'));
-    const section = b.summary?.sections[n];
-    if (!b.summary || !section) throw fail(404, 'That part of the summary was not found.');
-    const mp3 = await narrate(user.id, spoken(section), b.summary.language);
+    const text = b.summary && summaryLines(b.summary)[n];
+    if (!b.summary || !text) throw fail(404, 'That part of the summary was not found.');
+    const mp3 = await narrate(user.id, text, b.summary.language);
     if (n === 0) store.log(user.id, 'summary_played', b.id);
     return c.body(mp3, 200, { 'Content-Type': 'audio/mpeg' });
   });
@@ -357,9 +361,8 @@ export function createApp(store: Store, reader: PageReader, { autoStory = true }
     const user = c.get('user');
     const b = ownBook(c);
     const n = Number(c.req.param('n'));
-    const slide = b.story?.[n];
-    if (!slide || !b.storyLanguage) throw fail(404, 'That slide was not found.');
-    const text = spoken(slide);
+    const text = b.story && storyLines(b.story)[n];
+    if (!text || !b.storyLanguage) throw fail(404, 'That part of the story was not found.');
     // The example book is the same for everyone; readers' own books are cached per reader.
     const mp3 = await narrate(b.example ? 'example' : user.id, text, b.storyLanguage);
     if (n === 0) store.log(user.id, 'story_played', b.id);

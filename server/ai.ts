@@ -1,5 +1,5 @@
 import { CARD_SCHEMA, cardPrompt, clip, hasWords, overlap, quoted, toCard, wordCount } from './card.ts';
-import type { Book, Question, Slide, Summary, Turn } from './db.ts';
+import type { Book, Question, Story, SummaryPage, Turn } from './db.ts';
 import { isWritten, type Language, LANGUAGES, writeIn } from './language.ts';
 import { chatJSON, FatalError, parsePage } from './sarvam.ts';
 import { matchTitle, titleIn } from './titles.ts';
@@ -169,46 +169,76 @@ export const makeStory = (b: Book, language: Language) => twice(() => writeStory
 export const makeSummary = (o: { book: Book; reader: Reader; focus: string; language: Language }) => twice(() => writeSummary(o));
 export const makeQuiz = (b: Book, language: Language) => twice(() => writeQuiz(b, language));
 
-async function writeStory(b: Book, language: Language): Promise<Slide[]> {
+// Reading order: by page when every card has a numeric page, otherwise in the order they were saved.
+const inReadingOrder = (cards: Book['cards']) => {
+  const saved = [...cards].reverse();
+  return saved.every((c) => /^\d+$/.test(c.page)) ? saved.sort((a, b) => Number(a.page) - Number(b.page)) : saved;
+};
+
+async function writeStory(b: Book, language: Language): Promise<Story> {
+  const cards = inReadingOrder(b.cards).slice(-30);
+  const mark = b.bookmark && [b.bookmark.chapter && 'chapter ' + b.bookmark.chapter, b.bookmark.page && 'page ' + b.bookmark.page].filter(Boolean).join(', ');
   const r = await chatJSON({
-    model: 'sarvam-105b', name: 'story',
-    schema: list('slides', { title: { type: 'string' }, body: { type: 'string' } }),
-    content: intro(b) +
-      '\n"questions" are what the reader found hard or curious. Turn only what these cards contain into a short story-style slide show that helps the reader recall the book: an opening slide that sets the scene, one slide per main idea, and a closing slide on what to do with it. 4 to 6 slides. ' +
+    model: 'sarvam-105b', name: 'story', maxTokens: 3000,
+    schema: {
+      type: 'object', additionalProperties: false, required: ['title', 'beats', 'next'],
+      properties: {
+        title: { type: 'string' }, next: { type: 'string' },
+        beats: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['text', 'cards'], properties: { text: { type: 'string' }, cards: { type: 'array', items: { type: 'integer' } } } } },
+      },
+    },
+    content: `A reader saved these cards while reading the book ${quoted(b.title)}${b.author ? ' by ' + b.author : ''}: lines they marked, their own notes and the questions they asked. Cards, numbered in reading order: ` +
+      JSON.stringify(cards.map((c, i) => ({ n: i + 1, page: c.page, passage: c.passage, takeaway: c.takeaway, reader_note: c.note, questions: c.turns.map((t) => t.q) }))) + '\n' +
+      (mark ? `They have read up to ${mark}.\n` : '') +
+      'Tell them the story of their own reading so far: how their thinking moved through the book, from one card to the next. Connect the dots. Show how a later card echoes, answers, deepens or pushes against an earlier one, and where the book later answered a question they had asked. ' +
+      'Speak to them as "you", like a friend retelling the journey ("you started with…", "it came back when…"). Each beat draws on one to three cards and follows from the beat before; do not give every card its own beat or retell cards one by one. ' +
+      'Never mention cards or card numbers: speak of pages, lines they marked, their notes and their questions. Weave in their own notes without announcing them. Use only what these cards contain: add nothing from the book that is not on a card, and say nothing about what comes later in the book. Quote at most a few words from the book. ' +
       `Write it${writeIn(language) || ' in English'}. ` +
-      'Return only a JSON object with "slides", an array of objects with "title" (7 words at most) and "body" (two plain spoken sentences, 35 words at most, no quotes from the book).',
+      'Return only a JSON object with "title" (the thread that runs through their reading, 8 words at most, not the book title), "beats" (3 to 5 objects with "text": two or three plain spoken sentences, 50 words at most, and "cards": the numbers of the cards it draws on), ' +
+      'and "next" (one or two sentences, 30 words at most: what to carry forward or watch for as they read on, naming a question of theirs that is still open if there is one).',
   });
-  const slides = (r.data.slides || []).slice(0, 7)
-    .map((s: any) => ({ title: clip(s.title, 80), body: clip(s.body, 300) }))
-    .filter((s: Slide) => isWritten(s.title, language) && isWritten(s.body, language));
-  if (slides.length < 2) throw new Error('story had no usable slides');
-  return slides;
+  const ids = (ns: unknown) => [...new Set((Array.isArray(ns) ? ns : []).map((n) => cards[Number(n) - 1]?.id).filter(Boolean))].slice(0, 3) as string[];
+  const beats = (r.data.beats || []).slice(0, 6)
+    .map((s: any) => ({ text: clip(s.text, 500), cards: ids(s.cards) }))
+    .filter((s: Story['beats'][number]) => isWritten(s.text, language));
+  const title = clip(r.data.title, 100), next = clip(r.data.next, 300);
+  if (beats.length < 2 || !isWritten(title, language)) throw new Error('story had no usable beats');
+  return { title, beats, next: isWritten(next, language) ? next : '' };
 }
 
-async function writeSummary(o: { book: Book; reader: Reader; focus: string; language: Language }): Promise<Summary['sections']> {
+async function writeSummary(o: { book: Book; reader: Reader; focus: string; language: Language }): Promise<SummaryPage> {
   const cards = o.book.cards.slice(0, 40);
+  const sentences = Math.min(8, Math.max(3, Math.ceil(cards.length * 0.75)));
   const r = await chatJSON({
     model: 'sarvam-105b', name: 'summary', maxTokens: 3000,
-    schema: list('sections', { title: { type: 'string' }, body: { type: 'string' }, cards: { type: 'array', items: { type: 'integer' } } }),
+    schema: {
+      type: 'object', additionalProperties: false, required: ['line', 'passage', 'remember', 'try'],
+      properties: {
+        line: { type: 'string' }, try: { type: 'string' }, remember: { type: 'array', items: { type: 'string' } },
+        passage: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['text', 'cards'], properties: { text: { type: 'string' }, cards: { type: 'array', items: { type: 'integer' } } } } },
+      },
+    },
     content: `A reader saved these cards while reading the book ${quoted(o.book.title)}${o.book.author ? ' by ' + o.book.author : ''}: lines they marked, screenshots they pasted, their own notes and the questions they asked. Cards, numbered: ` +
       JSON.stringify(cards.map((c, i) => ({ n: i + 1, page: c.page, passage: c.passage, takeaway: c.takeaway, reader_note: c.note, questions: c.turns.map((t) => t.q) }))) + '\n' +
       // Other books stay out: given the shelf, the model mixes their ideas into this one.
       `What you know about them: ${JSON.stringify(o.reader.memories.slice(0, 40))}.\n` + (o.focus ? `What they want from this summary: ${quoted(o.focus)}.\n` : '') +
-      'Write them a summary of the book as they read it, so they remember it. Group cards that are about the same idea, and explain each idea in plain words, as one connected picture of what they took from the book. ' +
+      'Write them the book on one page, as they read it, so they remember it. First find the one idea that ties their cards together. Then explain it as one connected short passage, not card by card: a sentence may join several cards, and every sentence follows from the one before. ' +
       'Weave in their own notes as part of the idea, without announcing them. Where they asked a question, explain the point it was about if the cards cover it, otherwise name it as something to look for; do not retell their question. ' +
       'If something you know about them truly fits, connect to it once; never make up facts about them. ' +
-      'Use only what these cards contain: do not add ideas from the book, or from anywhere else, that are not on a card. ' +
+      'Use only what these cards contain: do not add ideas from the book, or from anywhere else, that are not on a card. Never mention cards or card numbers. ' +
       `Write it in ${LANGUAGES[o.language].name}${o.language === 'en-IN' ? ', in plain words' : ', using its own script, everyday spoken words and the respectful form of "you"'}, speaking to them as "you". ` +
-      'Return "sections": 3 to 6, the last one on what to try or remember first. Each has "title" (8 words at most), "body" (2 to 4 spoken sentences, 70 words at most, no lists, symbols or page numbers) and "cards" (the "n" of every card it draws on).',
+      `Return a JSON object with "line" (the core idea in one sentence, 15 words at most), "passage" (${sentences} objects, one per sentence, each with "text": one plain spoken sentence, 30 words at most, no lists, symbols or page numbers, and "cards": the "n" of every card it draws on), ` +
+      '"remember" (3 things to remember, 8 words at most each, none repeating the line) and "try" (one concrete thing to try this week, one sentence, 25 words at most).',
   });
-  const sections = (r.data.sections || []).slice(0, 7)
-    .map((s: any) => ({
-      title: clip(s.title, 100).trim(), body: clip(s.body, 900).trim(),
-      cards: [...new Set((Array.isArray(s.cards) ? s.cards : []).filter((n: unknown) => Number.isInteger(n) && cards[(n as number) - 1]))].map((n) => cards[(n as number) - 1].id),
-    }))
-    .filter((s: Summary['sections'][number]) => s.cards.length && isWritten(s.title, o.language) && isWritten(s.body, o.language));
-  if (sections.length < 2) throw new Error('summary had too few usable sections');
-  return sections;
+  const ids = (ns: unknown) => [...new Set((Array.isArray(ns) ? ns : []).filter((n: unknown) => Number.isInteger(n) && cards[(n as number) - 1]))].map((n) => cards[(n as number) - 1].id);
+  const ok = (t: string) => isWritten(t, o.language);
+  const line = clip(r.data.line, 200).trim(), tried = clip(r.data.try, 300).trim();
+  const passage = (Array.isArray(r.data.passage) ? r.data.passage : []).slice(0, 10)
+    .map((s: any) => ({ text: clip(s.text, 400).trim(), cards: ids(s.cards) }))
+    .filter((s: SummaryPage['passage'][number]) => ok(s.text));
+  const remember = (Array.isArray(r.data.remember) ? r.data.remember : []).map((t: unknown) => clip(t, 120).trim()).filter(ok).slice(0, 3);
+  if (!ok(line) || passage.length < 2 || !passage.some((s: SummaryPage['passage'][number]) => s.cards.length)) throw new Error('summary had no usable page');
+  return { line, passage, remember, try: ok(tried) ? tried : '' };
 }
 
 async function writeQuiz(b: Book, language: Language): Promise<Question[]> {

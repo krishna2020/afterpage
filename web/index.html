@@ -46,7 +46,8 @@
   <label class="pick" for="photo">
     <img id="preview" alt="" hidden>
     <span><strong id="pickLabel">Take or choose a photo of the page</strong><br><span class="muted">Mark lines with a pen first and each becomes a card. Or paste an e-book screenshot.</span></span>
-    <input type="file" id="photo" accept="image/*" capture="environment">
+    <!-- No capture attribute: phones offer camera, photo library or files, so e-book screenshots can be picked too. -->
+    <input type="file" id="photo" accept="image/*">
   </label>
   <div class="field">
     <label for="note">Ask about it, or say what struck you</label>

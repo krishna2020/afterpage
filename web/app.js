@@ -421,6 +421,15 @@ function openCard(id, playAnswer = false) {
     turns.at(-1).listen();
   }
 }
+$('detailClose').addEventListener('click', () => $('detail').close());
+// A tap on the dimmed area outside the card closes it; a drag that starts inside the card does not.
+let downOutside = false;
+const outside = (e) => {
+  const r = $('detail').getBoundingClientRect();
+  return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+};
+$('detail').addEventListener('pointerdown', (e) => { downOutside = e.target === $('detail') && outside(e); });
+$('detail').addEventListener('click', (e) => { if (downOutside && e.target === $('detail') && outside(e)) $('detail').close(); downOutside = false; });
 $('detail').addEventListener('close', () => { player.stop(); if (recorder) { recorder.discard = true; recorder.rec.stop(); } });
 
 function renderDeck() {

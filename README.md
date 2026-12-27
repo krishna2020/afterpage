@@ -29,11 +29,29 @@ Open http://localhost:3000. `npm run dev` restarts on server changes.
 | `SARVAM_API_KEY` | none | Required. Stays on the server. |
 | `PAGE_READER` | `sarvam` | `sarvam`: Document AI, then `sarvam-105b`. `gemma4`: the model reads the photo directly. |
 | `HOST`, `PORT` | `127.0.0.1`, `3000` | `HOST=0.0.0.0` lets other devices on the network in. |
-| `DB_FILE` | `data/afterpage.db` | SQLite file with cards, photos and cached narration. |
+| `DB_FILE` | `data/afterpage.db`, or `afterpage.db` on the Railway volume | SQLite file with every reader's books, cards, photos, memories and cached narration. |
+
+**Your key:** each browser gets its own shelf, with no sign-up. "About you" → "Make a key" shows
+a code and a link that open the same shelf on another device, or after clearing cookies.
+The server keeps only a hash of the key. Making a new one stops the old one working and signs out
+the reader's other devices, so a leaked key can be cut off.
 
 **On a phone:** browsers allow the microphone only over HTTPS (or on localhost), so use an
 HTTPS tunnel to test voice notes. The camera works without it. Anyone with the address can
 spend your Sarvam credit, so keep it private and close it afterwards.
+
+## Deploy (Railway)
+
+The app keeps everything in one SQLite file, so it needs a host with a persistent disk.
+
+1. Create a Railway project from this GitHub repo. It builds with the `Dockerfile`.
+2. Right-click the service → **Attach volume**, mount path `/data`. Without a volume the app
+   refuses to start, because a redeploy would wipe every shelf.
+3. In **Variables**, set `SARVAM_API_KEY` (and `PAGE_READER` if you want `gemma4`).
+4. In **Settings → Networking**, generate a domain. That is the live link.
+
+The database lands at `<volume>/afterpage.db`. Railway stops the old container before starting
+the new one when a volume is attached, so a deploy has a few seconds of downtime.
 
 ## Check
 

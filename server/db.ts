@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { EXAMPLE } from './example.ts';
 import type { Language } from './language.ts';
+import { newRecoveryCode, normaliseRecoveryCode } from './recovery.ts';
 
 export type Slide = { title: string; body: string };
 export type Question = { q: string; options: string[]; answer: number; why: string };
@@ -36,6 +37,8 @@ CREATE INDEX IF NOT EXISTS events_book ON events(book_id, kind);
 CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), fact TEXT NOT NULL, ts INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS memories_user ON memories(user_id);
 CREATE TABLE IF NOT EXISTS audio (owner TEXT NOT NULL, hash TEXT NOT NULL, mp3 BLOB NOT NULL, PRIMARY KEY (owner, hash));
+-- One row per signed-in browser, so a reader can use the same shelf on several devices.
+CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), ts INTEGER NOT NULL);
 `;
 
 // Columns added after the first release of the tables above.
@@ -46,6 +49,7 @@ const COLUMNS: [table: string, column: string, type: string][] = [
   ['cards', 'turns', "TEXT NOT NULL DEFAULT '[]'"],
   ['cards', 'page_text', "TEXT NOT NULL DEFAULT ''"],
   ['cards', 'format', "TEXT NOT NULL DEFAULT 'physical'"],
+  ['users', 'recovery_hash', 'TEXT'],
 ];
 
 export const UNSORTED = 'Unsorted pages';
@@ -59,11 +63,15 @@ export function openStore(file: string) {
   if (file !== ':memory:') mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  const hadSessions = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions'").get();
   db.exec(SCHEMA);
   for (const [table, column, type] of COLUMNS) {
     const has = (db.prepare(`PRAGMA table_info(${table})`).all() as any[]).some((c) => c.name === column);
     if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_recovery ON users(recovery_hash)');
+  // Readers created before sessions existed keep their first browser's cookie. Runs once, so a revoked session stays revoked.
+  if (!hadSessions) db.exec('INSERT OR IGNORE INTO sessions (token_hash, user_id, ts) SELECT token_hash, id, ts FROM users');
 
   const transaction = <A extends unknown[], R>(fn: (...a: A) => R) => (...a: A): R => {
     db.exec('BEGIN IMMEDIATE');
@@ -122,13 +130,33 @@ export function openStore(file: string) {
       const token = randomBytes(32).toString('base64url');
       const user: User = { id: randomUUID(), language: 'en-IN' };
       const now = Date.now();
-      db.prepare('INSERT INTO users VALUES (?,?,?,?)').run(user.id, sha(token), user.language, now);
+      db.prepare('INSERT INTO users (id, token_hash, language, ts) VALUES (?,?,?,?)').run(user.id, sha(token), user.language, now);
+      db.prepare('INSERT INTO sessions VALUES (?,?,?)').run(sha(token), user.id, now);
       const id = randomUUID();
       insertBook.run(id, user.id, EXAMPLE.title, EXAMPLE.author, 1, JSON.stringify(EXAMPLE.story), 'en-IN', JSON.stringify(EXAMPLE.quiz), now);
       EXAMPLE.cards.forEach((c, i) => insertCard.run(randomUUID(), id, c.page, c.passage, c.takeaway, JSON.stringify(c.tags), '', '', null, now - i));
       return { user, token };
     }),
-    userByToken: (token: string) => db.prepare('SELECT id, language FROM users WHERE token_hash = ?').get(sha(token)) as User | undefined,
+    userByToken: (token: string) =>
+      db.prepare('SELECT u.id, u.language FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?').get(sha(token)) as User | undefined,
+    hasRecoveryCode: (userId: string) => !!(db.prepare('SELECT recovery_hash FROM users WHERE id = ?').get(userId) as { recovery_hash: string | null }).recovery_hash,
+    // Only the hash is kept, so each call replaces the reader's previous code. Every other browser is signed out,
+    // so a leaked key stops giving access once the reader makes a new one.
+    newRecoveryCode: transaction((userId: string, currentToken: string) => {
+      const code = newRecoveryCode();
+      db.prepare('UPDATE users SET recovery_hash = ? WHERE id = ?').run(sha(code), userId);
+      db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(userId, sha(currentToken));
+      return code;
+    }),
+    // Signs a new browser in to the shelf the code belongs to; other browsers stay signed in.
+    restore: (input: string): { user: User; token: string } | null => {
+      const code = normaliseRecoveryCode(input);
+      const user = code && db.prepare('SELECT id, language FROM users WHERE recovery_hash = ?').get(sha(code)) as User | undefined;
+      if (!user) return null;
+      const token = randomBytes(32).toString('base64url');
+      db.prepare('INSERT INTO sessions VALUES (?,?,?)').run(sha(token), user.id, Date.now());
+      return { user: { id: user.id, language: user.language }, token };
+    },
     setLanguage: (userId: string, l: Language) => void db.prepare('UPDATE users SET language = ? WHERE id = ?').run(l, userId),
 
     books: (userId: string) => (db.prepare('SELECT * FROM books WHERE user_id = ? ORDER BY example, ts DESC').all(userId) as any[]).map(toBook),

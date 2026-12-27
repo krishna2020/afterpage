@@ -4,7 +4,7 @@ const UNSORTED = 'Unsorted pages';
 // Speech to text accepts clips up to 30 seconds.
 const MAX_RECORDING_MS = 28_000;
 
-let books = [], memories = [], currentId = null, photo = null, photoFormat = 'physical', view = 'story';
+let books = [], memories = [], hasKey = false, currentId = null, photo = null, photoFormat = 'physical', view = 'story';
 
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -610,7 +610,56 @@ function renderAbout(msgText = '') {
     h('div', null, memories.length ? memories.map((m) => h('div', { class: 'memory' }, h('span', null, m.fact), h('button', { class: 'link', type: 'button', 'aria-label': 'Forget: ' + m.fact, onclick: () => run('/memories/' + m.id, { method: 'DELETE' }) }, 'Forget'))) : h('p', { class: 'muted' }, 'Nothing yet.')),
     h('div', { class: 'detailask' }, input, h('button', { class: 'btn primary', type: 'button', onclick: add }, 'Add')),
     msg,
+    renderKey(),
     h('button', { class: 'btn', type: 'button', onclick: () => $('about').close() }, 'Close'));
+}
+
+// A key opens this shelf on another browser, or after cookies are cleared.
+function renderKey() {
+  const shown = h('div');
+  const msg = h('p', { class: 'msg', role: 'status' });
+  const make = h('button', { class: 'btn', type: 'button' }, hasKey ? 'Make a new key' : 'Make a key');
+  make.addEventListener('click', () => busy(make, 'Making…', msg, async () => {
+    const { code } = await apiJSON('/key', { method: 'POST', body: {} });
+    hasKey = true;
+    const link = `${location.origin}/#key=${code}`;
+    const copy = async (text, what) => {
+      try { await navigator.clipboard.writeText(text); msg.textContent = `${what} copied.`; } catch { msg.textContent = `Copy the ${what.toLowerCase()} by hand.`; }
+    };
+    shown.replaceChildren(
+      h('p', { class: 'key' }, code),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', type: 'button', onclick: () => copy(code, 'Key') }, 'Copy key'),
+        h('button', { class: 'btn', type: 'button', onclick: () => copy(link, 'Link') }, 'Copy link'),
+        navigator.share && h('button', { class: 'btn', type: 'button', onclick: () => navigator.share({ title: 'My Afterpage shelf', url: link }).catch(() => {}) }, 'Send to my phone')),
+      h('p', { class: 'muted', style: 'margin:0' }, 'Save it somewhere safe. This is the only time it is shown. Making a new key stops this one working and signs out your other devices.'));
+  }).then(() => { make.textContent = hasKey ? 'Make a new key' : 'Make a key'; }));
+  const input = h('input', { type: 'text', 'aria-label': 'Your key', placeholder: 'XXXX-XXXX-XXXX-XXXX', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' });
+  const open = h('button', { class: 'btn primary', type: 'button' }, 'Open');
+  const go = () => input.value.trim() && busy(open, 'Opening…', msg, () => restoreShelf(input.value));
+  open.addEventListener('click', go);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+  return h('div', { class: 'cards' },
+    h('h2', null, 'Your key'),
+    h('p', { class: 'muted', style: 'margin:0' }, 'Your shelf is saved on Afterpage’s server. A key opens it on your phone or another computer, or here if you clear your cookies. Anyone with the key can open your shelf, so keep it private.'),
+    make, shown,
+    h('label', null, 'Have a key? Open that shelf here'),
+    h('div', { class: 'detailask' }, input, open),
+    msg);
+}
+
+// Tabs share the cookie, so a tab still showing the old shelf would save into the new one.
+addEventListener('storage', (e) => { if (e.key === 'afterpage.reader') location.reload(); });
+
+async function restoreShelf(code, fromLink = false) {
+  const own = books.some((b) => !b.example) || memories.length > 0;
+  if (own && !hasKey) {
+    if (!confirm('This browser’s shelf has no key yet, so you will not be able to come back to it. Open the other shelf anyway?')) return;
+  } else if (fromLink && !confirm('Open the shelf this key belongs to? This browser will switch to it. Only continue if the link came from you.')) return;
+  await api('/restore', { method: 'POST', body: { code } });
+  try { localStorage.setItem('afterpage.reader', String(Date.now())); } catch {}
+  location.replace('/#shelf');
+  location.reload();
 }
 $('aboutBtn').addEventListener('click', () => { renderAbout(); $('about').showModal(); });
 
@@ -625,16 +674,25 @@ $('lang').addEventListener('change', async (e) => {
   }
 });
 
+// A key link (/#key=…) keeps the key in the fragment, so it never reaches the server's logs.
+const linkKey = location.hash.startsWith('#key=') ? decodeURIComponent(location.hash.slice(5)) : '';
+if (linkKey) history.replaceState(null, '', location.pathname + location.search);
+
 try {
   const s = await apiJSON('/state');
   books = s.books;
   memories = s.memories;
+  hasKey = s.hasKey;
+  if (linkKey) {
+    try { await restoreShelf(linkKey, true); } catch (e) { alert(e.message); }
+  }
   currentId = localStorage.getItem('afterpage.book');
   if (!books.some((b) => b.id === currentId)) currentId = books[0].id;
   $('lang').replaceChildren(...s.languages.map((l) => h('option', { value: l.code, selected: l.code === s.language }, l.name)));
   $('lang').dataset.saved = s.language;
   select(currentId);
-  addEventListener('hashchange', route);
+  // A key link pasted into an open tab only changes the fragment; reloading runs the start-up restore.
+  addEventListener('hashchange', () => (location.hash.startsWith('#key=') ? location.reload() : route()));
   route();
 } catch (e) {
   $('shelfMsg').textContent = e.message;

@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { after, before, beforeEach, test } from 'node:test';
 import sharp from 'sharp';
 import { toCard } from '../server/card.ts';
+import { newRecoveryCode, normaliseRecoveryCode } from '../server/recovery.ts';
 import { matchTitle, titleIn } from '../server/titles.ts';
 
 // Stands in for Sarvam: records requests and returns canned replies.
@@ -398,4 +403,95 @@ test('unsorted printed and e-book pages keep their own format when moved', async
   const ebook = books.find((b: any) => b.title === 'Unsorted pages').cards[0].id;
   const after = (await r.req(`/cards/${ebook}/move`, 'POST', { title: 'On screen' })).body;
   assert.equal(after.books.find((b: any) => b.id === after.bookId).format, 'digital');
+});
+
+test('recovery codes are 80 random bits, typed forgivingly', () => {
+  const code = newRecoveryCode();
+  assert.match(code, /^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){3}$/);
+  assert.notEqual(newRecoveryCode(), code);
+  assert.equal(normaliseRecoveryCode(` ${code.toLowerCase().replace(/-/g, ' ')} `), code);
+  assert.equal(normaliseRecoveryCode('O1IL-0000-0000-0000'), '0111-0000-0000-0000');
+  assert.equal(normaliseRecoveryCode('ABCD-EFGH'), null);
+  assert.equal(normaliseRecoveryCode('UUUU-0000-0000-0000'), null);
+});
+
+test('a key opens the same shelf on a new browser, and a new key replaces the old', async () => {
+  const a = await reader();
+  await a.addCard();
+  assert.equal(a.state.hasKey, false);
+  const { code } = (await a.req('/key', 'POST', {})).body;
+  assert.equal((await a.req('/state')).body.hasKey, true);
+
+  const restore = (key: unknown, cookie = '') => a.app.request('/api/restore', {
+    method: 'POST', headers: { 'content-type': 'application/json', ...(cookie && { cookie }) }, body: JSON.stringify({ code: key }),
+  });
+  const res = await restore(code.toLowerCase().replace(/-/g, ''));
+  assert.equal(res.status, 200);
+  const cookie = res.headers.get('set-cookie')!.split(';')[0];
+  const shelf = await (await a.app.request('/api/state', { headers: { cookie } })).json() as any;
+  assert.deepEqual(shelf.books.map((b: any) => b.id), (await a.req('/state')).body.books.map((b: any) => b.id));
+  assert.equal(shelf.books.find((b: any) => !b.example).cards.length, 1);
+  assert.equal((await a.req('/state')).status, 200, 'the first browser stays signed in');
+
+  // A browser that already has its own shelf can switch to the keyed one.
+  const b = await reader(a.app);
+  const switched = await restore(code, (await b.app.request('/api/state')).headers.get('set-cookie')!.split(';')[0]);
+  assert.equal(switched.status, 200);
+
+  // A new key signs out every other browser, so a leaked key stops giving access.
+  const { code: next } = (await a.req('/key', 'POST', {})).body;
+  assert.notEqual(next, code);
+  assert.equal((await a.app.request('/api/books/x', { method: 'PATCH', headers: { cookie } })).status, 401);
+  assert.equal((await a.req('/state')).body.books.length, shelf.books.length, 'the browser that made the key stays signed in');
+  assert.equal((await restore(code)).status, 404);
+  assert.equal((await restore(next)).status, 200);
+});
+
+test('a wrong or malformed key signs nobody in', async () => {
+  const { app } = await reader();
+  for (const code of ['0000-0000-0000-0000', 'nonsense', 42, undefined]) {
+    const res = await app.request('/api/restore', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) });
+    assert.equal(res.status, 404, String(code));
+    assert.equal(res.headers.get('set-cookie'), null);
+  }
+  const empty = await app.request('/api/restore', { method: 'POST', headers: { 'content-type': 'application/json' }, body: 'not json' });
+  assert.equal(empty.status, 404);
+});
+
+test('a cross-site form cannot switch a browser to another shelf', async () => {
+  const a = await reader();
+  const { code } = (await a.req('/key', 'POST', {})).body;
+  const res = await a.app.request('/api/restore', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify({ code }) });
+  assert.equal(res.status, 400);
+  assert.equal(res.headers.get('set-cookie'), null);
+  const cookie = (await a.app.request('/api/state')).headers.get('set-cookie')!.split(';')[0];
+  const rotate = await a.app.request('/api/key', { method: 'POST', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: '' });
+  assert.equal(rotate.status, 400, 'a cross-site form cannot replace a key either');
+});
+
+test('readers from a database made before sessions keep their shelf', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'afterpage-'));
+  try {
+    const file = path.join(dir, 'old.db');
+    const old = new DatabaseSync(file);
+    old.exec('CREATE TABLE users (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, language TEXT NOT NULL, ts INTEGER NOT NULL)');
+    const { createHash } = await import('node:crypto');
+    old.prepare('INSERT INTO users VALUES (?,?,?,?)').run('u1', createHash('sha256').update('old-token').digest('hex'), 'te-IN', 1);
+    old.close();
+    const store = openStore(file);
+    assert.deepEqual({ ...store.userByToken('old-token') }, { id: 'u1', language: 'te-IN' });
+    assert.equal(store.hasRecoveryCode('u1'), false);
+    const code = store.newRecoveryCode('u1', 'old-token');
+    assert.equal(store.restore(code)!.user.id, 'u1');
+    assert.equal(store.createUser().user.language, 'en-IN', 'new readers still insert with the added column');
+    const browser = store.restore(code)!.token;
+    store.newRecoveryCode('u1', browser);
+    store.close();
+    const reopened = openStore(file);
+    assert.equal(reopened.userByToken('old-token'), undefined, 'a revoked first-browser session is not recreated on restart');
+    assert.equal(reopened.userByToken(browser)!.id, 'u1');
+    reopened.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

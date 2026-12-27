@@ -59,6 +59,25 @@ export function createApp(store: Store, reader: PageReader, { autoStory = true }
 
   app.use('/api/*', bodyLimit({ maxSize: 12 * 1024 * 1024, onError: (c) => c.json({ error: 'That file is too large.' }, 413) }));
 
+  // A cross-site form cannot send a JSON content type, so requiring it blocks forged requests without a CSRF token.
+  const requireJSON = (c: Context) => { if (!c.req.header('content-type')?.startsWith('application/json')) throw fail(400, 'Invalid request.'); };
+
+  const signIn = (c: Context, token: string) => setCookie(c, 'reader', token, {
+    httpOnly: true, sameSite: 'Lax', path: '/', maxAge: 365 * 24 * 3600,
+    secure: c.req.header('x-forwarded-proto') === 'https',
+  });
+
+  // Registered before the reader middleware: a browser with no cookie, or another shelf's, uses it to sign in.
+  app.post('/api/restore', async (c) => {
+    requireJSON(c); // needs no cookie, so SameSite does not protect it
+    const { code } = await c.req.json<any>().catch(() => ({}));
+    const restored = typeof code === 'string' ? store.restore(code) : null;
+    if (!restored) throw fail(404, 'That key does not match any shelf. Check it and try again.');
+    signIn(c, restored.token);
+    c.header('Cache-Control', 'private, no-store');
+    return c.json({ ok: true });
+  });
+
   app.use('/api/*', async (c, next) => {
     const token = getCookie(c, 'reader');
     let user = token ? store.userByToken(token) : undefined;
@@ -66,10 +85,7 @@ export function createApp(store: Store, reader: PageReader, { autoStory = true }
       if (c.req.path !== '/api/state') throw fail(401, 'Reload the page to continue.');
       const created = store.createUser();
       user = created.user;
-      setCookie(c, 'reader', created.token, {
-        httpOnly: true, sameSite: 'Lax', path: '/', maxAge: 365 * 24 * 3600,
-        secure: c.req.header('x-forwarded-proto') === 'https',
-      });
+      signIn(c, created.token);
     }
     c.set('user', user);
     await next();
@@ -96,7 +112,13 @@ export function createApp(store: Store, reader: PageReader, { autoStory = true }
       languages: Object.entries(LANGUAGES).map(([code, l]) => ({ code, name: l.name })),
       books: store.books(user.id),
       memories: store.memories(user.id),
+      hasKey: store.hasRecoveryCode(user.id),
     });
+  });
+
+  app.post('/api/key', (c) => {
+    requireJSON(c); // revokes the reader's other sessions
+    return c.json({ code: store.newRecoveryCode(c.get('user').id, getCookie(c, 'reader')!) });
   });
 
   app.put('/api/settings', async (c) => {

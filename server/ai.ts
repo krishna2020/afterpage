@@ -1,4 +1,4 @@
-import { CARD_SCHEMA, cardPrompt, clip, hasWords, overlap, quoted, toCard, wordCount } from './card.ts';
+import { CARD_SCHEMA, cardPrompt, clip, hasWords, overlap, quoted, reasonLine, toCard, wordCount } from './card.ts';
 import type { Book, Question, Story, SummaryPage, Turn } from './db.ts';
 import { isWritten, type Language, LANGUAGES, writeIn } from './language.ts';
 import { chatJSON, FatalError, parsePage } from './sarvam.ts';
@@ -48,10 +48,10 @@ export async function readMarks(photo: Buffer): Promise<string[]> {
 export const usableMarks = (marks: string[], pageText: string) =>
   marks.filter((m, i) => wordCount(m) >= 3 && marks.indexOf(m) === i && (!pageText || (overlap(m, pageText) ?? 0) >= 0.6)).slice(0, MAX_MARKS);
 
-export const makeCard = (o: { page: Page; note: string; title: string; language: Language; mark?: string }) => twice(async () => {
-  const { page, note, title, language, mark = '' } = o;
+export const makeCard = (o: { page: Page; note: string; title: string; language: Language; mark?: string; reason?: string }) => twice(async () => {
+  const { page, note, title, language, mark = '', reason = '' } = o;
   const source = sourceOf(page);
-  const r = await chatJSON({ name: 'card', schema: CARD_SCHEMA, ...seeing(page, cardPrompt({ note, title, language, source, ocrText: page.text || null, mark })) });
+  const r = await chatJSON({ name: 'card', schema: CARD_SCHEMA, ...seeing(page, cardPrompt({ note, title, language, source, ocrText: page.text || null, mark, reason })) });
   const card = toCard(mark ? { ...r.data, passage: mark, error: '' } : source === 'note' ? { ...r.data, passage: '', error: '' } : r.data, note);
   if (!('error' in card) && !card.takeaway) throw new Error('card had no takeaway');
   return card;
@@ -79,6 +79,48 @@ export async function readIntent(text: string, shelf: string[]): Promise<Intent>
   const named = spoken && (clip(data.book_title, 80).trim() || spoken);
   return { intent, book_title: matchTitle(named, shelf) ?? matchTitle(spoken, shelf) ?? (named || (intent === 'bookmark' && titleIn(text, shelf)) || ''), page: clip(data.page, 12).replace(/[^\p{N}]/gu, ''), chapter: clip(data.chapter, 60).trim() };
 }
+
+// The book a reader named while adding it, by voice or typing; the reader confirms or edits the result.
+export async function matchBook(said: string): Promise<{ title: string; author: string }> {
+  const s = { type: 'string' };
+  const { data } = await chatJSON({
+    model: 'sarvam-105b', name: 'match', maxTokens: 200, temperature: 0,
+    // "words" comes first so the model writes out what was said before naming a book.
+    schema: { type: 'object', additionalProperties: false, required: ['words', 'title', 'author'], properties: { words: s, title: s, author: s } },
+    content: `A reader is adding a book to their reading app. They said or typed, in any language: ${quoted(said)}.\n` +
+      'Return "words": their words in English letters, with spelling or speech-to-text mistakes fixed, such as "leed" for "lead". ' +
+      '"title": the published book whose title those words name, in its original language and script, so an English book named in Telugu or Hindi letters gets its English title; leave out a subtitle unless they said it. ' +
+      'The title must be the one their words name, never a different famous book. If you know no book by that name, return their words as the title. ' +
+      '"author": the author if you are confident, else "". Return "" for all three if they named no book.',
+  });
+  const words = clip(data.words, 200).trim(), title = clip(data.title, 80).trim();
+  // A title unrelated to the reader's words is a different book the model reached for; their own words are safer.
+  const related = !words || !title || matchTitle(words, [title]) || titleIn(words, [title]) || titleIn(title, [words]);
+  return related ? { title, author: clip(data.author, 60).trim() } : { title: clip(words, 80), author: '' };
+}
+
+const MAX_RECAP_CARDS = 3;
+
+// Cards from what a reader recalls of a book they are partway through or have finished. No page is seen, so no passage.
+export const recapCards = (o: { book: Book; said: string; language: Language }) => twice(async () => {
+  const s = { type: 'string' };
+  const r = await chatJSON({
+    model: 'sarvam-105b', name: 'recap', maxTokens: 1200,
+    schema: list('cards', { said: s, takeaway: s, tags: { type: 'array', items: s } }),
+    content: `You help a reader keep what matters from the book ${quoted(o.book.title)}${o.book.author ? ' by ' + o.book.author : ''}. ` +
+      `They told you, in any language, what has stayed with them from it so far: ${quoted(o.said)}.\n` + reasonLine(o.book.reason) +
+      `Return "cards": one for each distinct idea they mention, at most ${MAX_RECAP_CARDS}, in the order they said them. Each has "said" (their own words for that idea, copied from what they said, 35 words at most), ` +
+      `"takeaway" (one plain sentence to remember, in your own words${writeIn(o.language)}) and "tags" (up to 3 short lowercase words). ` +
+      'Use only what they said: add nothing from the book that they did not mention. Return [] if they mention no idea from the book.',
+  });
+  return (Array.isArray(r.data.cards) ? r.data.cards : []).slice(0, MAX_RECAP_CARDS)
+    .map((c: any) => ({
+      note: clip(String(c.said ?? '').trim().split(/\s+/).slice(0, 35).join(' '), 320),
+      takeaway: clip(c.takeaway, 240).trim(),
+      tags: (Array.isArray(c.tags) ? c.tags : []).slice(0, 3).map((t: unknown) => clip(t, 20)),
+    }))
+    .filter((c: { takeaway: string }) => hasWords(c.takeaway) && isWritten(c.takeaway, o.language));
+});
 
 export type Reader = { memories: string[]; books: Book[] };
 
@@ -189,7 +231,7 @@ async function writeStory(b: Book, language: Language): Promise<Story> {
     },
     content: `A reader saved these cards while reading the book ${quoted(b.title)}${b.author ? ' by ' + b.author : ''}: lines they marked, their own notes and the questions they asked. Cards, numbered in reading order: ` +
       JSON.stringify(cards.map((c, i) => ({ n: i + 1, page: c.page, passage: c.passage, takeaway: c.takeaway, reader_note: c.note, questions: c.turns.map((t) => t.q) }))) + '\n' +
-      (mark ? `They have read up to ${mark}.\n` : '') +
+      (mark ? `They have read up to ${mark}.\n` : '') + reasonLine(b.reason) +
       'Tell them the story of their own reading so far: how their thinking moved through the book, from one card to the next. Connect the dots. Show how a later card echoes, answers, deepens or pushes against an earlier one, and where the book later answered a question they had asked. ' +
       'Speak to them as "you", like a friend retelling the journey ("you started with…", "it came back when…"). Each beat draws on one to three cards and follows from the beat before; do not give every card its own beat or retell cards one by one. ' +
       'Never mention cards or card numbers: speak of pages, lines they marked, their notes and their questions. Weave in their own notes without announcing them. Use only what these cards contain: add nothing from the book that is not on a card, and say nothing about what comes later in the book. Quote at most a few words from the book. ' +
@@ -221,7 +263,7 @@ async function writeSummary(o: { book: Book; reader: Reader; focus: string; lang
     content: `A reader saved these cards while reading the book ${quoted(o.book.title)}${o.book.author ? ' by ' + o.book.author : ''}: lines they marked, screenshots they pasted, their own notes and the questions they asked. Cards, numbered: ` +
       JSON.stringify(cards.map((c, i) => ({ n: i + 1, page: c.page, passage: c.passage, takeaway: c.takeaway, reader_note: c.note, questions: c.turns.map((t) => t.q) }))) + '\n' +
       // Other books stay out: given the shelf, the model mixes their ideas into this one.
-      `What you know about them: ${JSON.stringify(o.reader.memories.slice(0, 40))}.\n` + (o.focus ? `What they want from this summary: ${quoted(o.focus)}.\n` : '') +
+      `What you know about them: ${JSON.stringify(o.reader.memories.slice(0, 40))}.\n` + reasonLine(o.book.reason) + (o.focus ? `What they want from this summary: ${quoted(o.focus)}.\n` : '') +
       'Write them the book on one page, as they read it, so they remember it. First find the one idea that ties their cards together. Then explain it as one connected short passage, not card by card: a sentence may join several cards, and every sentence follows from the one before. ' +
       'Weave in their own notes as part of the idea, without announcing them. Where they asked a question, explain the point it was about if the cards cover it, otherwise name it as something to look for; do not retell their question. ' +
       'If something you know about them truly fits, connect to it once; never make up facts about them. ' +
@@ -247,8 +289,8 @@ async function writeQuiz(b: Book, language: Language): Promise<Question[]> {
     schema: list('questions', {
       q: { type: 'string' }, options: { type: 'array', items: { type: 'string' } }, answer: { type: 'integer' }, why: { type: 'string' },
     }),
-    content: intro(b) +
-      '\nWrite 3 multiple-choice questions that test whether the reader remembers the ideas on these cards, using only what the cards contain. Ask about the ideas themselves: do not mention cards, passages or page numbers. ' +
+    content: intro(b) + '\n' + reasonLine(b.reason) +
+      'Write 3 multiple-choice questions that test whether the reader remembers the ideas on these cards, using only what the cards contain. Ask about the ideas themselves: do not mention cards, passages or page numbers. ' +
       `Write them${writeIn(language) || ' in English'}. ` +
       'Return only a JSON object with "questions", an array of objects with "q", "options" (exactly 4 short strings of similar length, only one of them correct), "answer" (index 0 to 3 of the correct option) and "why" (one sentence that does not refer to options by number or letter).',
   });

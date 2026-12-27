@@ -30,10 +30,14 @@ const SOURCE: Record<Source, string> = {
 };
 
 // "error" is always present because strict schemas need every key.
-export function cardPrompt({ note = '', title = '', ocrText = null as string | null, source = undefined as Source | undefined, language = 'en-IN' as Language, mark = '' }) {
+// A line that tells the model why the reader chose the book, or nothing.
+export const reasonLine = (reason: string) =>
+  reason ? `Why the reader chose this book, in their words: ${quoted(reason)}. Where it fits, let it shape what you pick and how you put it; never force it.\n` : '';
+
+export function cardPrompt({ note = '', title = '', ocrText = null as string | null, source = undefined as Source | undefined, language = 'en-IN' as Language, mark = '', reason = '' }) {
   const from = source ?? (ocrText === null ? 'photo' : 'text');
   return 'You help a reader keep what matters from a book. ' + SOURCE[from] +
-    `Reader's note on what struck them: ${quoted(note)}. Book title given by the reader: ${quoted(title)}.\n` +
+    `Reader's note on what struck them: ${quoted(note)}. Book title given by the reader: ${quoted(title)}.\n` + reasonLine(reason) +
     'Return only a JSON object with these keys: "book_title" (the reader\'s title if given, else the book\'s title if it is visible on the page, else ""; a chapter or section heading is not the book\'s title), "author" (if you are confident, else ""), "page" (the printed page number if visible, else ""), ' +
     (from === 'note'
       ? '"passage" (always ""), '

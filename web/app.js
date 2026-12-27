@@ -124,16 +124,221 @@ function renderShelf() {
   h('small', { class: 'foot' }, [b.example ? 'Example' : b.format === 'digital' ? '▢ Digital' : '▤ Printed', b.bookmark && markText(b.bookmark), b.finished && 'Finished'].filter(Boolean).join(' · ')))));
 }
 
-$('addBook').addEventListener('click', () => { $('bookMsg').textContent = ''; $('bookForm').showModal(); });
-$('bookForm').querySelector('form').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.type === 'text') { e.preventDefault(); $('saveBook').click(); } });
-$('saveBook').addEventListener('click', () => busy($('saveBook'), 'Adding…', $('bookMsg'), async () => {
-  const { book } = await apiJSON('/books', { method: 'POST', body: { title: $('newTitle').value, author: $('newAuthor').value, format: $('newDigital').checked ? 'digital' : 'physical', finished: $('newFinished').checked } });
-  putBook(book);
-  select(book.id);
-  $('bookForm').querySelector('form').reset();
-  $('bookForm').close();
-  render();
-}));
+/* ---------- add a book ---------- */
+// One question per screen. The book is saved when the reader confirms it, so every later step can be skipped.
+let prompts = {};
+const REASONS = ['Someone recommended it', 'Help with my work', 'Curious about the topic', 'Like the author'];
+const DOT = { title: 0, confirm: 0, position: 1, reason: 2, recap: 3, done: 4 };
+const flow = {};
+const stopRecording = () => { if (recorder) { recorder.discard = true; recorder.rec.stop(); } };
+
+$('addBook').addEventListener('click', () => {
+  player.prime(); // inside the tap, so iOS lets each question be read aloud
+  Object.assign(flow, { step: 'title', back: [], said: '', match: null, format: 'physical', book: null, position: '', page: '', chip: '', why: '', recap: '', made: [] });
+  $('addFlow').showModal();
+  showStep();
+});
+$('flowClose').addEventListener('click', () => $('addFlow').close());
+$('flowBack').addEventListener('click', () => { if (flow.back.length) go(flow.back.pop(), false); });
+$('addFlow').addEventListener('close', () => { player.stop(); stopRecording(); render(); });
+
+function go(step, remember = true) {
+  player.stop();
+  stopRecording();
+  if (remember) flow.back.push(flow.step);
+  flow.step = step;
+  showStep();
+}
+
+function showStep() {
+  const at = DOT[flow.step];
+  $('flowBack').style.visibility = flow.back.length ? 'visible' : 'hidden';
+  $('flowDots').replaceChildren(...[0, 1, 2, 3, 4].map((i) => h('i', { class: i < at ? 'done' : i === at ? 'on' : '' })));
+  $('flowDots').setAttribute('aria-label', `Step ${at + 1} of 5`);
+  const msg = h('p', { class: 'msg', role: 'status' });
+  $('flowBody').replaceChildren(...STEPS[flow.step](msg).filter(Boolean), msg);
+  // With a mouse, typing starts at once; on a touch screen the keyboard stays down until the reader taps a field.
+  const field = matchMedia('(pointer: fine)').matches && [...$('flowBody').querySelectorAll('input,textarea')].find((e) => e.offsetParent);
+  (field || $('flowBody').querySelector('h2'))?.focus();
+  $('flowBody').querySelector('.hear')?.click();
+}
+
+// The question, read aloud when the step opens and again on request.
+function question(key, msg) {
+  const hear = h('button', { class: 'link hear', type: 'button' }, 'Hear it again');
+  hear.addEventListener('click', () => (player.owner === hear ? player.stop() : player.start(hear, [`/prompts/${key}/audio`], msg)));
+  return [h('h2', { class: 'fq', tabindex: -1 }, prompts[key]), hear];
+}
+
+const foot = (left, right) => h('div', { class: 'flowfoot' }, left || h('span'), right);
+const skip = (step) => h('button', { class: 'link', type: 'button', onclick: () => go(step) }, 'Skip');
+const bigMic = (label) => iconButton('mic', label, 'round big');
+const afterReason = () => (['partway', 'finished'].includes(flow.position) ? 'recap' : 'done');
+
+const STEPS = {
+  title(msg) {
+    const input = h('input', { type: 'text', maxlength: 200, value: flow.said, placeholder: 'Or type the title', 'aria-label': 'Book title', autocomplete: 'off' });
+    const live = h('span', { class: 'muted' });
+    const mic = bigMic('Say the title');
+    const find = h('button', { class: 'btn primary', type: 'button' }, 'Find it');
+    const run = () => {
+      const said = input.value.trim();
+      if (!said) { msg.textContent = 'Say or type the book’s title first.'; return; }
+      flow.said = said;
+      return busy(find, 'Finding…', msg, async () => {
+        flow.match = await apiJSON('/books/match', { method: 'POST', body: { text: said } });
+        go('confirm');
+      });
+    };
+    find.addEventListener('click', run);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
+    voiceButton(mic, live, msg, (text) => { input.value = text; return run(); });
+    return [...question('title', msg), h('div', { class: 'voice' }, mic, live, canRecord && h('span', { class: 'muted' }, 'Say it in any language')), input, foot(null, find)];
+  },
+
+  confirm(msg) {
+    const m = flow.match;
+    const title = h('input', { type: 'text', maxlength: 80, value: m.title, id: 'flowTitle' });
+    const author = h('input', { type: 'text', maxlength: 60, value: m.author, id: 'flowAuthor', placeholder: 'Leave empty if unsure' });
+    const fields = h('div', { class: 'cards', hidden: true },
+      h('div', { class: 'field' }, h('label', { for: 'flowTitle' }, 'Title'), title),
+      h('div', { class: 'field' }, h('label', { for: 'flowAuthor' }, 'Author'), author));
+    const shown = h('div', { class: 'match' }, h('span', { class: 'cover', style: 'background:' + coverOf(m.title) }),
+      h('div', null, h('b', null, m.title), h('div', { class: 'muted' }, m.author || 'Author not known')));
+    const edit = h('button', { class: 'link', type: 'button' }, 'Edit title or author');
+    edit.addEventListener('click', () => { fields.hidden = false; shown.hidden = true; edit.hidden = true; title.focus(); });
+    const kinds = [['physical', 'Paper book'], ['digital', 'E-book']].map(([k, label]) => h('button', {
+      class: 'chip', type: 'button', 'aria-pressed': String(flow.format === k),
+      onclick: () => { flow.format = k; kinds.forEach((b, i) => b.setAttribute('aria-pressed', String(i === (k === 'physical' ? 0 : 1)))); },
+    }, label));
+    const add = h('button', { class: 'btn primary', type: 'button' }, 'Yes, add it');
+    add.addEventListener('click', () => {
+      if (!title.value.trim()) { msg.textContent = 'Give the book a title.'; return; }
+      return busy(add, 'Adding…', msg, async () => {
+        const { book } = await apiJSON('/books', { method: 'POST', body: { title: title.value, author: author.value, format: flow.format } });
+        putBook(book);
+        select(book.id);
+        flow.book = book;
+        flow.back = []; // the book is saved, so the title steps are behind the reader
+        go('position', false);
+      });
+    });
+    const retry = h('button', { class: 'link', type: 'button', onclick: () => go(flow.back.pop() ?? 'title', false) }, 'Not it, try again');
+    return [...question('confirm', msg), shown, fields,
+      h('div', { class: 'row', role: 'group', 'aria-label': 'Kind of book' }, kinds),
+      h('p', { class: 'muted', style: 'margin:0' }, m.onShelf ? 'It is already on your shelf. ' : `You said “${flow.said}”. `, edit),
+      foot(retry, add)];
+  },
+
+  position(msg) {
+    const page = h('input', { type: 'text', inputmode: 'numeric', maxlength: 5, value: flow.page, placeholder: 'Page you are on', 'aria-label': 'Page you are on', oninput: () => { flow.page = page.value; } });
+    const choices = [['starting', 'Just starting'], ['partway', 'Partway'], ['finished', 'Finished it']].map(([k, label]) => h('button', {
+      class: 'choice', type: 'button', 'aria-pressed': String(flow.position === k),
+      onclick: () => {
+        flow.position = k;
+        choices.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.k === k)));
+        page.hidden = k !== 'partway';
+        if (k === 'partway') page.focus();
+      },
+    }, label));
+    choices.forEach((b, i) => { b.dataset.k = ['starting', 'partway', 'finished'][i]; });
+    page.hidden = flow.position !== 'partway';
+    const next = h('button', { class: 'btn primary', type: 'button' }, 'Next');
+    next.addEventListener('click', () => {
+      if (!flow.position) { msg.textContent = 'Pick one, or skip.'; return; }
+      return busy(next, 'Saving…', msg, async () => {
+        const { book } = await apiJSON(`/books/${flow.book.id}`, { method: 'PATCH', body: { position: flow.position, page: flow.page } });
+        putBook(book);
+        flow.book = book;
+        go('reason');
+      });
+    });
+    const pass = h('button', { class: 'link', type: 'button', onclick: () => { flow.position = ''; go('reason'); } }, 'Skip');
+    return [...question('position', msg), h('div', { class: 'choices', role: 'group', 'aria-label': 'Where you are' }, choices), page, foot(pass, next)];
+  },
+
+  reason(msg) {
+    const why = h('textarea', { maxlength: 300, placeholder: 'Or in your own words', 'aria-label': 'Why you chose it', oninput: () => { flow.why = why.value; } });
+    why.value = flow.why;
+    const chips = REASONS.map((r) => h('button', {
+      class: 'chip', type: 'button', 'aria-pressed': String(flow.chip === r),
+      onclick: () => { flow.chip = flow.chip === r ? '' : r; chips.forEach((c) => c.setAttribute('aria-pressed', String(c.textContent === flow.chip))); },
+    }, r));
+    const live = h('span', { class: 'muted' });
+    const mic = iconButton('mic', 'Say why', 'round');
+    voiceButton(mic, live, msg, (text) => { why.value = flow.why = (why.value.trimEnd() + ' ' + text).trim().slice(0, 300); });
+    const next = h('button', { class: 'btn primary', type: 'button' }, 'Next');
+    next.addEventListener('click', () => {
+      const reason = [flow.chip, flow.why.trim()].filter(Boolean).join('. ');
+      if (!reason) { msg.textContent = 'Pick one or say why, or skip.'; return; }
+      return busy(next, 'Saving…', msg, async () => {
+        const { book } = await apiJSON(`/books/${flow.book.id}`, { method: 'PATCH', body: { reason } });
+        putBook(book);
+        flow.book = book;
+        go(afterReason());
+      });
+    });
+    return [...question('reason', msg), h('div', { class: 'row', role: 'group', 'aria-label': 'Reasons' }, chips),
+      h('div', { class: 'saybox' }, why, mic), live, foot(skip(afterReason()), next)];
+  },
+
+  recap(msg) {
+    const text = h('textarea', { maxlength: 2000, placeholder: 'Or type it here', 'aria-label': 'What has stayed with you', oninput: () => { flow.recap = text.value; } });
+    text.value = flow.recap;
+    const live = h('span', { class: 'muted' });
+    const mic = bigMic('Say what has stayed with you');
+    voiceButton(mic, live, msg, (said) => { text.value = flow.recap = (text.value.trimEnd() + ' ' + said).trim().slice(0, 2000); });
+    const make = h('button', { class: 'btn primary', type: 'button' }, 'Make my cards');
+    make.addEventListener('click', () => {
+      if (!flow.recap.trim()) { msg.textContent = 'Say or type what has stayed with you, or skip.'; return; }
+      return busy(make, 'Making cards…', msg, async () => {
+        const r = await apiJSON(`/books/${flow.book.id}/recap`, { method: 'POST', body: { text: flow.recap } });
+        putBook(r.book);
+        flow.book = r.book;
+        flow.made = r.cardIds;
+        flow.back = []; // the cards are saved
+        go('done', false);
+      });
+    });
+    return [...question('recap', msg), h('div', { class: 'voice' }, mic, live, canRecord && h('span', { class: 'muted' }, 'Tap to talk, tap again to stop. Talk again to add more.')),
+      text, foot(skip('done'), make)];
+  },
+
+  done() {
+    const b = books.find((x) => x.id === flow.book.id) || flow.book;
+    const made = flow.made.map((id) => b.cards.find((c) => c.id === id)).filter(Boolean);
+    const where = b.finished ? 'Finished' : b.bookmark && markText(b.bookmark) ? 'Bookmarked at ' + markText(b.bookmark) : flow.position === 'starting' ? 'Just starting' : '';
+    const close = (hash) => { $('addFlow').close(); select(b.id); if (hash) location.hash = hash; };
+    const line = [where, made.length && `${made.length} ${made.length === 1 ? 'card' : 'cards'} from your recap`].filter(Boolean).join(' · ');
+    const snap = (cls) => h('button', { class: cls, type: 'button', onclick: () => close('#snap') }, 'Snap a page');
+    const ready = b.cards.length >= 2;
+    return [
+      h('h2', { class: 'fq', tabindex: -1 }, `${b.title} is on your shelf`),
+      line && h('p', { class: 'muted', style: 'margin:0' }, line),
+      ...made.map((c) => h('div', { class: 'card' }, h('small', { class: 'muted' }, 'From your recap'), h('p', { class: 'take' }, c.takeaway))),
+      ready
+        ? h('p', { class: 'muted', style: 'margin:0' }, b.reason ? 'Your summary is written with why you chose this book in mind.' : 'Your summary pulls these cards together.')
+        : h('p', { class: 'tip' }, 'Snap pages or say what strikes you as you read. Once you have two cards, your summary is ready under Story.'),
+      ready
+        ? foot(snap('link'), h('button', { class: 'btn primary', type: 'button', onclick: () => openSummary(b) }, 'See my summary'))
+        : foot(h('button', { class: 'link', type: 'button', onclick: () => close('') }, 'Go to shelf'), snap('btn primary')),
+    ];
+  },
+};
+
+// Lands on Story > Summary for a book and writes the summary if it has none yet.
+async function openSummary(b) {
+  $('addFlow').close();
+  select(b.id);
+  view = 'summary';
+  if (location.hash === '#story') route();
+  else {
+    const shown = new Promise((ok) => addEventListener('hashchange', ok, { once: true }));
+    location.hash = '#story';
+    await shown;
+  }
+  if (current().id === b.id && !current().summary) $('writeSummary')?.click();
+}
 
 /* ---------- snap ---------- */
 // Shrinks the photo before upload; browsers also apply its rotation here.
@@ -981,6 +1186,7 @@ try {
   books = s.books;
   memories = s.memories;
   hasKey = s.hasKey;
+  prompts = s.prompts;
   if (linkKey) {
     try { await restoreShelf(linkKey, true); } catch (e) { alert(e.message); }
   }

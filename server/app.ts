@@ -3,12 +3,14 @@ import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { getCookie, setCookie } from 'hono/cookie';
 import { HTTPException } from 'hono/http-exception';
-import { answerMore, answerPage, learnFrom, makeCard, makeQuiz, makeStory, makeSummary, type PageReader, type Reader, readIntent, readMarks, readPage, usableMarks } from './ai.ts';
+import { answerMore, answerPage, learnFrom, makeCard, makeQuiz, makeStory, makeSummary, matchBook, type PageReader, type Reader, readIntent, readMarks, readPage, recapCards, usableMarks } from './ai.ts';
 import type { CardFields } from './card.ts';
 import { type Book, type Store, type Story, type Summary, UNSORTED, type User } from './db.ts';
 import { isLanguage, type Language, LANGUAGES } from './language.ts';
 import { normalisePhoto, thumbnail } from './photo.ts';
+import { isPromptKey, PROMPTS } from './prompts.ts';
 import { FatalError, speak, transcribe } from './sarvam.ts';
+import { matchTitle } from './titles.ts';
 
 type Env = { Variables: { user: User } };
 
@@ -119,6 +121,7 @@ export function createApp(store: Store, reader: PageReader, { autoStory = true }
       books: store.books(user.id),
       memories: store.memories(user.id),
       hasKey: store.hasRecoveryCode(user.id),
+      prompts: PROMPTS,
     });
   });
 
@@ -176,10 +179,11 @@ export function createApp(store: Store, reader: PageReader, { autoStory = true }
     const asked = said?.intent === 'question';
     // Lines marked by hand say what struck the reader, so without words of their own each one is a card.
     const marks = said?.intent === 'note' || asked ? [] : usableMarks(found, page.text);
+    const reason = shelf.books.find((b) => !b.example && b.title.toLowerCase() === givenTitle.toLowerCase())?.reason ?? '';
     const [made, learned] = await Promise.all([
       asked
         ? answerPage({ page, question: text, title: givenTitle, language: user.language, reader: shelf }).then((r) => [r])
-        : Promise.all((marks.length ? marks : ['']).map((mark) => makeCard({ page, note: text, title: givenTitle, language: user.language, mark }))),
+        : Promise.all((marks.length ? marks : ['']).map((mark) => makeCard({ page, note: text, title: givenTitle, language: user.language, mark, reason }))),
       text ? learn(shelf.memories, text) : [],
     ]);
     const cards: (CardFields & { answer?: string })[] = [];
@@ -257,7 +261,46 @@ export function createApp(store: Store, reader: PageReader, { autoStory = true }
     const user = c.get('user');
     const b = store.addBook(user.id, title.slice(0, 80), typeof author === 'string' ? author.trim().slice(0, 60) : '', format === 'digital' ? 'digital' : 'physical');
     if (finished === true) store.setFinished(b.id, true);
+    store.log(user.id, 'book_added', b.id);
     return c.json({ book: store.book(user.id, b.id) });
+  });
+
+  // The book a reader named while adding one. Nothing is saved until they confirm it.
+  app.post('/api/books/match', async (c) => {
+    const { text } = await json(c);
+    if (typeof text !== 'string' || !text.trim()) throw fail(400, 'Say or type the book’s title first.');
+    const found = await matchBook(text.trim().slice(0, 200));
+    if (!found.title) throw fail(422, 'I could not tell which book that is. Try its title again.');
+    const own = store.books(c.get('user').id).filter((b) => !b.example && b.title !== UNSORTED);
+    const same = matchTitle(found.title, own.map((b) => b.title));
+    const known = same ? own.find((b) => b.title === same)! : null;
+    return c.json({ title: known?.title ?? found.title, author: known?.author || found.author, onShelf: !!known });
+  });
+
+  // Cards from what a reader recalls of a book they are partway through or have finished.
+  app.post('/api/books/:id/recap', async (c) => {
+    const user = c.get('user');
+    const b = ownBook(c);
+    const { text } = await json(c);
+    if (typeof text !== 'string' || !text.trim()) throw fail(400, 'Say or type what has stayed with you first.');
+    if (b.example || b.title === UNSORTED) throw fail(400, 'Add your own book first.');
+    const made = await recapCards({ book: b, said: text.trim().slice(0, 2000), language: user.language });
+    if (!made.length) throw fail(422, 'I could not find an idea from the book in that. Try saying one thing that stayed with you.');
+    // Decks list the newest card first, so the last idea is saved first to keep the order they were said in.
+    const added = [...made].reverse().map((m) => store.addCard(user.id, b.title, b.author, {
+      page: '', passage: '', takeaway: m.takeaway, tags: m.tags, note: m.note, thumb: '', photo: null, turns: [], pageText: '',
+    }, b.format));
+    for (const x of added) store.log(user.id, 'card_added', b.id, x.cardId, 'recap');
+    const book = added.at(-1)!.book;
+    buildInBackground(user, book);
+    return c.json({ book, cardIds: added.map((x) => x.cardId).reverse() });
+  });
+
+  // The same clips for every reader, so they are cached once.
+  app.get('/api/prompts/:key/audio', async (c) => {
+    const key = c.req.param('key');
+    if (!isPromptKey(key)) throw fail(404, 'Not found.');
+    return c.body(await narrate('prompts', PROMPTS[key], 'en-IN'), 200, { 'Content-Type': 'audio/mpeg' });
   });
 
   app.post('/api/memories', async (c) => {
@@ -291,8 +334,29 @@ export function createApp(store: Store, reader: PageReader, { autoStory = true }
   });
 
   app.patch('/api/books/:id', async (c) => {
+    const user = c.get('user');
     const b = ownBook(c);
-    const { title, finished } = await json(c);
+    const { title, finished, reason, position, page } = await json(c);
+    // Set while adding a book: why the reader chose it, and how far into it they are.
+    if (typeof reason === 'string' || position !== undefined) {
+      if (b.example) throw fail(400, 'The example book cannot be changed.');
+      if (position !== undefined && !['starting', 'partway', 'finished'].includes(position)) throw fail(400, 'Choose where you are in the book.');
+      if (typeof reason === 'string') {
+        store.setReason(b.id, reason.trim().slice(0, 300));
+        store.log(user.id, 'reason_set', b.id);
+      }
+      if (position !== undefined) {
+        const at = typeof page === 'string' || typeof page === 'number' ? String(page).replace(/[^\p{N}]/gu, '').slice(0, 5) : '';
+        store.setFinished(b.id, position === 'finished');
+        if (position === 'finished') store.log(user.id, 'finished_set', b.id);
+        // A finished book is marked even without a page, so the shelf shows its ribbon.
+        if (position === 'finished' || (position === 'partway' && at)) {
+          store.setBookmark(user.id, b.title, { page: at, chapter: '' });
+          store.log(user.id, 'bookmarked', b.id);
+        }
+      }
+      return c.json({ book: ownBook(c) });
+    }
     if (typeof finished === 'boolean') {
       store.setFinished(b.id, finished);
       return c.json({ book: ownBook(c) });

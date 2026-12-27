@@ -102,14 +102,13 @@
 </div>
 <dialog id="detail" aria-label="Card"><button class="close" id="detailClose" type="button" aria-label="Close" title="Close">&times;</button><div class="cards" id="detailBody"></div></dialog>
 <dialog id="about" aria-label="About you"><div class="cards" id="aboutBody"></div></dialog>
-<dialog id="bookForm" aria-label="Add a book"><form class="cards" method="dialog">
-  <h2>Add a book</h2>
-  <div class="field"><label for="newTitle">Title</label><input type="text" id="newTitle" maxlength="80"></div>
-  <div class="field"><label for="newAuthor">Author</label><input type="text" id="newAuthor" maxlength="60"></div>
-  <label class="row"><input type="checkbox" id="newDigital"> It’s a digital book</label>
-  <label class="row"><input type="checkbox" id="newFinished"> I’ve already finished it</label>
-  <p class="msg" id="bookMsg" role="status"></p>
-  <div class="row"><button class="btn primary" id="saveBook" type="button">Add to my shelf</button><button class="btn" type="submit">Cancel</button></div>
-</form></dialog>
+<dialog id="addFlow" class="flow" aria-label="Add a book">
+  <div class="flowtop">
+    <button class="link" id="flowBack" type="button">‹ Back</button>
+    <div class="dots" id="flowDots" role="img"></div>
+    <button class="close" id="flowClose" type="button" aria-label="Close" title="Close">&times;</button>
+  </div>
+  <div class="cards" id="flowBody"></div>
+</dialog>
 </body>
 </html>

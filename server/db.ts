@@ -18,10 +18,12 @@ export type SummaryPage = { line: string; passage: { text: string; cards: string
 export type Summary = { language: Language; focus: string } & SummaryPage;
 export type Book = {
   id: string; title: string; author: string; example: boolean; format: Format; finished: boolean; bookmark: Bookmark | null; cards: Card[];
+  // Why the reader chose the book, in their own words; steers cards, stories, quizzes and summaries.
+  reason: string;
   story: Story | null; storyLanguage: Language | null; quiz: Question[] | null; summary: Summary | null; summaryCurrent: boolean; stats: { right: number; wrong: number };
 };
 export type User = { id: string; language: Language };
-export type EventKind = 'card_added' | 'card_opened' | 'question_asked' | 'answer_played' | 'collage_opened' | 'bookmarked' | 'story_built' | 'story_played' | 'quiz_built' | 'quiz_right' | 'quiz_wrong' | 'summary_built' | 'summary_played';
+export type EventKind = 'card_added' | 'card_opened' | 'question_asked' | 'answer_played' | 'collage_opened' | 'bookmarked' | 'story_built' | 'story_played' | 'quiz_built' | 'quiz_right' | 'quiz_wrong' | 'summary_built' | 'summary_played' | 'book_added' | 'reason_set' | 'finished_set';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, language TEXT NOT NULL, ts INTEGER NOT NULL);
@@ -56,6 +58,7 @@ const COLUMNS: [table: string, column: string, type: string][] = [
   ['users', 'recovery_hash', 'TEXT'],
   ['books', 'summary', 'TEXT'],
   ['books', 'summary_rev', 'INTEGER'],
+  ['books', 'reason', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 export const UNSORTED = 'Unsorted pages';
@@ -115,7 +118,7 @@ export function openStore(file: string) {
     const count = (k: string) => n.find((r) => r.kind === k)?.n ?? 0;
     return {
       id: b.id, title: b.title, author: b.author, example: !!b.example,
-      format: b.format, finished: !!b.finished, bookmark: b.bookmark && JSON.parse(b.bookmark),
+      format: b.format, finished: !!b.finished, bookmark: b.bookmark && JSON.parse(b.bookmark), reason: b.reason,
       cards: cards.map((c) => ({ ...c, tags: JSON.parse(c.tags), turns: JSON.parse(c.turns) })),
       story: asStory(b.story), storyLanguage: b.story_language, quiz: b.quiz && JSON.parse(b.quiz),
       summary: asSummary(b.summary), summaryCurrent: b.summary_rev === b.rev,
@@ -203,6 +206,7 @@ export function openStore(file: string) {
 
     addBook: transaction((userId: string, title: string, author: string, format: Format) => book(userId, findOrCreate(userId, title, author, format))!),
     setFinished: (bookId: string, finished: boolean) => void db.prepare('UPDATE books SET finished = ? WHERE id = ?').run(finished ? 1 : 0, bookId),
+    setReason: (bookId: string, reason: string) => void db.prepare('UPDATE books SET reason = ? WHERE id = ?').run(reason, bookId),
     setBookmark: transaction((userId: string, title: string, mark: Omit<Bookmark, 'ts'>) => {
       const id = findOrCreate(userId, title);
       db.prepare('UPDATE books SET bookmark = ? WHERE id = ?').run(JSON.stringify({ ...mark, ts: Date.now() }), id);

@@ -21,6 +21,8 @@ let intent: any;
 let learned: string[];
 let marked: string[];
 let summaryReply: any;
+let matchReply: any;
+let recapReply: any;
 const goodSummary = { line: 'Explain it to keep it.', passage: [{ text: 'What you kept.', cards: [1, 2, 9] }, { text: 'Start small.', cards: [2] }], remember: ['Explain it', 'Pause', 'Go daily', 'Too many'], try: 'Teach one page.' };
 const goodCard = { book_title: 'Deep Work', author: 'Cal Newport', page: '42', passage: 'What you explain, you keep.', takeaway: 'Explain it.', tags: ['a', 'b', 'c', 'd'], error: '' };
 
@@ -50,6 +52,8 @@ const sarvam = http.createServer(async (req, res) => {
     learned: { learned },
     marks: { marked },
     summary: summaryReply,
+    match: matchReply,
+    recap: recapReply,
     story: storyReplies.length > 1 ? storyReplies.shift() : storyReplies[0],
     quiz: { questions: [{ q: 'Which?', options: ['right', 'x', 'y', 'z'], answer: 0, why: 'Because.' }, { q: 'Bad', options: ['only'], answer: 3, why: '' }, { q: 'Blanks', options: ['', '...', '....', '.....'], answer: 0, why: '' }, { q: 'Twins', options: ['a', 'a', 'b', 'c'], answer: 0, why: '' }] },
   }[body.response_format.json_schema.name as 'card'];
@@ -66,7 +70,7 @@ before(async () => {
   ({ openStore } = await import('../server/db.ts'));
 });
 after(() => { sarvam.close(); });
-beforeEach(() => { calls.length = 0; status = 200; duringChat = null; card = goodCard; storyReplies = [english]; intent = { intent: 'note', book_title: '', page: '', chapter: '' }; learned = []; marked = []; summaryReply = goodSummary; });
+beforeEach(() => { calls.length = 0; status = 200; duringChat = null; card = goodCard; storyReplies = [english]; intent = { intent: 'note', book_title: '', page: '', chapter: '' }; learned = []; marked = []; summaryReply = goodSummary; matchReply = { words: 'Dare to Lead', title: 'Dare to Lead', author: 'Brené Brown' }; recapReply = { cards: [{ said: 'clear is kind', takeaway: 'Saying it plainly is kind.', tags: ['candour', 'a', 'b', 'c'] }, { said: 'vulnerability', takeaway: 'Courage needs openness.', tags: [] }, { said: 'trust', takeaway: 'Trust is built in small moments.', tags: [] }, { said: 'extra', takeaway: 'A fourth idea.', tags: [] }] }; });
 
 const photo = () => sharp({ create: { width: 60, height: 40, channels: 3, background: '#fff' } }).jpeg().toBuffer();
 
@@ -604,4 +608,114 @@ test('page files are revalidated on every load, so a deploy reaches open browser
     assert.equal(res.status, 200, path);
     assert.equal(res.headers.get('cache-control'), 'no-cache', path);
   }
+});
+
+const addingBook = async () => {
+  const r = await reader();
+  const book = (await r.req('/books', 'POST', { title: 'Dare to Lead', author: 'Brené Brown' })).body.book;
+  return { r, book };
+};
+
+test('adding a book: the spoken title is matched without saving, and a shelf book is recognised', async () => {
+  const r = await reader();
+  const found = await r.req('/books/match', 'POST', { text: 'డేర్ టు లీడ్' });
+  assert.deepEqual(found.body, { title: 'Dare to Lead', author: 'Brené Brown', onShelf: false });
+  assert.match(promptOf('match'), /డేర్ టు లీడ్/);
+  assert.equal((await r.req('/state')).body.books.length, 1, 'nothing is saved until the reader confirms');
+  await r.req('/books', 'POST', { title: 'Dare To Lead', author: '' });
+  assert.deepEqual((await r.req('/books/match', 'POST', { text: 'dare to lead' })).body, { title: 'Dare To Lead', author: 'Brené Brown', onShelf: true });
+  assert.equal((await r.req('/books/match', 'POST', { text: ' ' })).status, 400);
+  matchReply = { words: 'The Quiet Garden', title: 'Dune', author: 'Frank Herbert' };
+  assert.deepEqual((await r.req('/books/match', 'POST', { text: 'the quiet gardn' })).body, { title: 'The Quiet Garden', author: '', onShelf: false }, 'an unrelated famous book is not offered');
+  matchReply = { words: '', title: '', author: '' };
+  assert.equal((await r.req('/books/match', 'POST', { text: 'hmm' })).status, 422);
+});
+
+test('adding a book: where the reader is sets the bookmark or finished flag', async () => {
+  const { r, book } = await addingBook();
+  const at = (body: unknown) => r.req(`/books/${book.id}`, 'PATCH', body);
+  assert.equal((await at({ position: 'starting' })).body.book.bookmark, null);
+  const partway = (await at({ position: 'partway', page: 'p. 64' })).body.book;
+  assert.equal(partway.bookmark.page, '64');
+  assert.equal(partway.finished, false);
+  const done = (await at({ position: 'finished' })).body.book;
+  assert.equal(done.finished, true);
+  assert.equal(done.bookmark.page, '');
+  assert.equal((await at({ position: 'halfway' })).status, 400);
+  const example = (await r.req('/state')).body.books.find((b: any) => b.example);
+  assert.equal((await r.req(`/books/${example.id}`, 'PATCH', { position: 'finished' })).status, 400, 'the example book stays as it is');
+  assert.equal((await r.req('/state')).body.books.length, 2, 'no copy of a book is made');
+  const other = await reader();
+  assert.equal((await other.req(`/books/${book.id}`, 'PATCH', { reason: 'mine now' })).status, 404);
+});
+
+test('the reason a book was chosen is kept and steers its cards, story, quiz and summary', async () => {
+  const { r, book } = await addingBook();
+  const saved = (await r.req(`/books/${book.id}`, 'PATCH', { reason: '  Help with my work. I just became a team lead  ' })).body.book;
+  assert.equal(saved.reason, 'Help with my work. I just became a team lead');
+  card = { ...goodCard, book_title: 'Dare to Lead' };
+  await r.talk({ title: 'Dare to Lead' });
+  assert.match(promptOf('card'), /chose this book, in their words: "Help with my work/);
+  await r.talk({ title: 'Dare to Lead' });
+  await r.req(`/books/${book.id}/story`, 'POST');
+  assert.match(promptOf('story'), /team lead/);
+  await r.req(`/books/${book.id}/quiz`, 'POST');
+  assert.match(promptOf('quiz'), /team lead/);
+  await r.req(`/books/${book.id}/summary`, 'POST', {});
+  assert.match(promptOf('summary'), /team lead/);
+  assert.equal((await r.req(`/books/${book.id}`, 'PATCH', { reason: 'x'.repeat(400) })).body.book.reason.length, 300);
+});
+
+test('a book from a database made before reasons gets an empty reason', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'afterpage-'));
+  try {
+    const file = path.join(dir, 'old.db');
+    const first = openStore(file);
+    const { user } = first.createUser();
+    first.close();
+    const old = new DatabaseSync(file);
+    old.exec('ALTER TABLE books DROP COLUMN reason');
+    old.close();
+    const store = openStore(file);
+    assert.equal(store.books(user.id)[0].reason, '');
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a voice recap makes up to three cards with no passage, in the order they were said', async () => {
+  const { r, book } = await addingBook();
+  await r.req(`/books/${book.id}`, 'PATCH', { reason: 'lead my team' });
+  const res = await r.req(`/books/${book.id}/recap`, 'POST', { text: 'Clear is kind, vulnerability, trust and more' });
+  assert.equal(res.status, 200);
+  assert.match(promptOf('recap'), /Clear is kind/);
+  assert.match(promptOf('recap'), /lead my team/);
+  const made = res.body.cardIds.map((id: string) => res.body.book.cards.find((c: any) => c.id === id));
+  assert.deepEqual(made.map((c: any) => c.takeaway), ['Saying it plainly is kind.', 'Courage needs openness.', 'Trust is built in small moments.']);
+  assert.ok(made.every((c: any) => c.passage === '' && c.page === '' && c.thumb === ''), 'no page was seen, so nothing is quoted');
+  assert.equal(made[0].note, 'clear is kind');
+  assert.deepEqual(made[0].tags, ['candour', 'a', 'b']);
+  assert.equal((await r.req(`/books/${book.id}/recap`, 'POST', { text: '' })).status, 400);
+  recapReply = { cards: [] };
+  assert.equal((await r.req(`/books/${book.id}/recap`, 'POST', { text: 'umm' })).status, 422);
+  const example = (await r.req('/state')).body.books.find((b: any) => b.example);
+  assert.equal((await r.req(`/books/${example.id}/recap`, 'POST', { text: 'hi' })).status, 400);
+  const other = await reader();
+  assert.equal((await other.req(`/books/${book.id}/recap`, 'POST', { text: 'hi' })).status, 404);
+});
+
+test('the add-a-book questions are sent with the state and read aloud once for everyone', async () => {
+  const a = await reader();
+  assert.equal(a.state.prompts.reason, 'What made you choose this book?');
+  const store = openStore(':memory:');
+  const app = createApp(store, 'gemma4', { autoStory: false });
+  const one = await reader(app), two = await reader(app);
+  assert.equal((await one.req('/prompts/reason/audio')).status, 200);
+  assert.equal(calls.at(-1)!.body.text, 'What made you choose this book?');
+  const spoken = calls.filter((c) => c.path === '/text-to-speech').length;
+  assert.equal((await two.req('/prompts/reason/audio')).status, 200);
+  assert.equal(calls.filter((c) => c.path === '/text-to-speech').length, spoken, 'the second reader gets the cached clip');
+  assert.equal((await one.req('/prompts/nope/audio')).status, 404);
+  assert.equal((await one.req('/prompts/__proto__/audio')).status, 404);
 });

@@ -10,6 +10,8 @@ Read a book in one language and remember it in yours (English, Hindi or Telugu).
   to it or remove anything.
 - **It becomes a deck.** Every question or note is a card. A book's cards turn into a narrated
   story, a collage and a quiz.
+- **A summary of the book as you read it.** Written from your own cards (marked lines,
+  screenshots, notes and questions), in your language, with each part pointing back to its cards.
 - **Say a bookmark.** "I'm on page 40 of Dare to Lead", in any language.
 
 ## Run
@@ -68,7 +70,7 @@ npm run spike       # compares both page readers, see spike/README.md
   Sarvam calls. `db.ts`: storage. `language.ts`: reader languages and voices.
   `titles.ts`: matches spoken book names to the shelf.
 - `web/`: the app, plain HTML, CSS and JavaScript.
-- `events` table: card opens, questions, story plays, collage opens and quiz right/wrong, the
+- `events` table: card opens, questions, story plays, collage opens, summaries written and played, and quiz right/wrong, the
   retention evidence.
 
 Each browser gets its own private reader through a cookie; there is no sign-in, so clearing

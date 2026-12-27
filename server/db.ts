@@ -12,12 +12,14 @@ export type Turn = { q: string; a: string; language: Language };
 export type Card = { id: string; page: string; passage: string; takeaway: string; tags: string[]; note: string; thumb: string; ts: number; turns: Turn[] };
 export type Format = 'physical' | 'digital';
 export type Bookmark = { page: string; chapter: string; ts: number };
+// A summary written from a book's cards, each section naming the cards it draws on.
+export type Summary = { language: Language; focus: string; sections: { title: string; body: string; cards: string[] }[] };
 export type Book = {
   id: string; title: string; author: string; example: boolean; format: Format; finished: boolean; bookmark: Bookmark | null; cards: Card[];
-  story: Slide[] | null; storyLanguage: Language | null; quiz: Question[] | null; stats: { right: number; wrong: number };
+  story: Slide[] | null; storyLanguage: Language | null; quiz: Question[] | null; summary: Summary | null; summaryCurrent: boolean; stats: { right: number; wrong: number };
 };
 export type User = { id: string; language: Language };
-export type EventKind = 'card_added' | 'card_opened' | 'question_asked' | 'answer_played' | 'collage_opened' | 'bookmarked' | 'story_built' | 'story_played' | 'quiz_built' | 'quiz_right' | 'quiz_wrong';
+export type EventKind = 'card_added' | 'card_opened' | 'question_asked' | 'answer_played' | 'collage_opened' | 'bookmarked' | 'story_built' | 'story_played' | 'quiz_built' | 'quiz_right' | 'quiz_wrong' | 'summary_built' | 'summary_played';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, language TEXT NOT NULL, ts INTEGER NOT NULL);
@@ -50,6 +52,8 @@ const COLUMNS: [table: string, column: string, type: string][] = [
   ['cards', 'page_text', "TEXT NOT NULL DEFAULT ''"],
   ['cards', 'format', "TEXT NOT NULL DEFAULT 'physical'"],
   ['users', 'recovery_hash', 'TEXT'],
+  ['books', 'summary', 'TEXT'],
+  ['books', 'summary_rev', 'INTEGER'],
 ];
 
 export const UNSORTED = 'Unsorted pages';
@@ -94,6 +98,7 @@ export function openStore(file: string) {
       format: b.format, finished: !!b.finished, bookmark: b.bookmark && JSON.parse(b.bookmark),
       cards: cards.map((c) => ({ ...c, tags: JSON.parse(c.tags), turns: JSON.parse(c.turns) })),
       story: b.story && JSON.parse(b.story), storyLanguage: b.story_language, quiz: b.quiz && JSON.parse(b.quiz),
+      summary: b.summary && JSON.parse(b.summary), summaryCurrent: b.summary_rev === b.rev,
       stats: { right: count('quiz_right'), wrong: count('quiz_wrong') },
     };
   };
@@ -238,6 +243,8 @@ export function openStore(file: string) {
     // Both return false when cards changed after `rev` was read, so the result no longer matches them.
     saveStory: (bookId: string, rev: number, s: Slide[], l: Language) =>
       db.prepare('UPDATE books SET story = ?, story_language = ? WHERE id = ? AND rev = ?').run(JSON.stringify(s), l, bookId, rev).changes > 0,
+    // Kept when cards change afterwards (summaryCurrent then says it misses newer cards); never replaces one from newer cards.
+    saveSummary: (bookId: string, rev: number, s: Summary) => void db.prepare('UPDATE books SET summary = ?, summary_rev = ? WHERE id = ? AND (summary_rev IS NULL OR summary_rev <= ?)').run(JSON.stringify(s), rev, bookId, rev),
     saveQuiz: (bookId: string, rev: number, q: Question[]) =>
       db.prepare('UPDATE books SET quiz = ? WHERE id = ? AND rev = ?').run(JSON.stringify(q), bookId, rev).changes > 0,
 

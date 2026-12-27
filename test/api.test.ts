@@ -20,6 +20,8 @@ let storySlides: any[][];
 let intent: any;
 let learned: string[];
 let marked: string[];
+let summarySections: any[];
+const goodSummary = [{ title: 'Ideas', body: 'What you kept.', cards: [1, 2, 9] }, { title: 'Try', body: 'Start small.', cards: [2] }];
 const goodCard = { book_title: 'Deep Work', author: 'Cal Newport', page: '42', passage: 'What you explain, you keep.', takeaway: 'Explain it.', tags: ['a', 'b', 'c', 'd'], error: '' };
 
 const english = [{ title: 'Start', body: 'One.' }, { title: 'End', body: 'Two.' }];
@@ -47,6 +49,7 @@ const sarvam = http.createServer(async (req, res) => {
     followup: { answer: 'More simply, this.' },
     learned: { learned },
     marks: { marked },
+    summary: { sections: summarySections },
     story: { slides: storySlides.length > 1 ? storySlides.shift() : storySlides[0] },
     quiz: { questions: [{ q: 'Which?', options: ['right', 'x', 'y', 'z'], answer: 0, why: 'Because.' }, { q: 'Bad', options: ['only'], answer: 3, why: '' }, { q: 'Blanks', options: ['', '...', '....', '.....'], answer: 0, why: '' }, { q: 'Twins', options: ['a', 'a', 'b', 'c'], answer: 0, why: '' }] },
   }[body.response_format.json_schema.name as 'card'];
@@ -63,7 +66,7 @@ before(async () => {
   ({ openStore } = await import('../server/db.ts'));
 });
 after(() => { sarvam.close(); });
-beforeEach(() => { calls.length = 0; status = 200; duringChat = null; card = goodCard; storySlides = [english]; intent = { intent: 'note', book_title: '', page: '', chapter: '' }; learned = []; marked = []; });
+beforeEach(() => { calls.length = 0; status = 200; duringChat = null; card = goodCard; storySlides = [english]; intent = { intent: 'note', book_title: '', page: '', chapter: '' }; learned = []; marked = []; summarySections = goodSummary; });
 
 const photo = () => sharp({ create: { width: 60, height: 40, channels: 3, background: '#fff' } }).jpeg().toBuffer();
 
@@ -494,4 +497,57 @@ test('readers from a database made before sessions keep their shelf', async () =
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a summary is written from the book cards, points back to them, and can be heard', async () => {
+  const r = await reader();
+  await r.addCard();
+  const { book } = (await r.addCard({ title: 'Deep Work', note: 'this is how I study' })).body;
+  const ids = book.cards.map((c: any) => c.id);
+  const done = (await r.req(`/books/${book.id}/summary`, 'POST', { focus: ' for exams ' })).body.book;
+  assert.deepEqual(done.summary.sections.map((s: any) => s.cards.length), [2, 1]);
+  assert.ok(done.summary.sections[0].cards.every((id: string) => ids.includes(id)));
+  assert.equal(done.summary.focus, 'for exams');
+  assert.equal(done.summaryCurrent, true);
+  const sent = JSON.stringify(calls.find((c) => c.body?.response_format?.json_schema.name === 'summary')!.body);
+  assert.match(sent, /this is how I study/);
+  assert.match(sent, /for exams/);
+  assert.equal((await r.req(`/books/${book.id}/summary/1/audio`)).status, 200);
+  assert.equal((await r.req(`/books/${book.id}/summary/5/audio`)).status, 404);
+
+  const more = (await r.addCard({ title: 'Deep Work' })).body.book;
+  assert.equal(more.summaryCurrent, false);
+  assert.equal(more.summary.sections.length, 2);
+});
+
+test('a summary needs two cards, refuses empty replies, and stays private', async () => {
+  const app = createApp(openStore(':memory:'), 'gemma4', { autoStory: false });
+  const r = await reader(app), other = await reader(app);
+  const { book } = (await r.addCard()).body;
+  assert.equal((await r.req(`/books/${book.id}/summary`, 'POST', {})).status, 400);
+  await r.addCard({ title: 'Deep Work' });
+  summarySections = [{ title: '...', body: '...', cards: [1] }];
+  assert.equal((await r.req(`/books/${book.id}/summary`, 'POST', {})).status, 502);
+  summarySections = [{ title: 'No source', body: 'Made up.', cards: [] }, { title: 'Wrong source', body: 'Also made up.', cards: [9] }];
+  assert.equal((await r.req(`/books/${book.id}/summary`, 'POST', {})).status, 502);
+  summarySections = goodSummary;
+  assert.equal((await other.req(`/books/${book.id}/summary`, 'POST', {})).status, 404);
+  assert.equal((await r.req(`/books/${book.id}/summary`, 'POST', {})).status, 200);
+  assert.equal((await other.req(`/books/${book.id}/summary/0/audio`)).status, 404);
+});
+
+test('when two summaries are asked for at once, the later request is the one kept', async () => {
+  const r = await reader();
+  await r.addCard();
+  const { book } = (await r.addCard({ title: 'Deep Work' })).body;
+  let release!: () => void;
+  const gate = new Promise<void>((ok) => { release = ok; });
+  duringChat = () => gate;
+  const first = r.req(`/books/${book.id}/summary`, 'POST', { focus: 'first' });
+  await new Promise((ok) => setTimeout(ok, 20));
+  const second = r.req(`/books/${book.id}/summary`, 'POST', { focus: 'second' });
+  await new Promise((ok) => setTimeout(ok, 20));
+  release();
+  await Promise.all([first, second]);
+  assert.equal((await r.req('/state')).body.books.find((b: any) => b.id === book.id).summary.focus, 'second');
 });

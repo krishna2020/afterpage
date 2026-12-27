@@ -25,15 +25,15 @@ export function requireKey() {
   process.exit(1);
 }
 
-async function call(path: string, init: RequestInit = {}, retries = 2): Promise<any> {
+async function call(path: string, init: RequestInit = {}, tries = 0): Promise<any> {
   const res = await fetch(BASE + path, {
     ...init,
     headers: { 'api-subscription-key': process.env.SARVAM_API_KEY ?? '', ...(init.headers as Record<string, string>) },
     signal: AbortSignal.timeout(120_000),
   });
-  if (res.status === 429 && retries > 0) {
-    await sleep((Number(res.headers.get('retry-after')) || 5) * 1000);
-    return call(path, init, retries - 1);
+  if (res.status === 429 && tries < 3) {
+    await sleep(Math.max(Number(res.headers.get('retry-after')) || 0, 3 * 2 ** tries) * 1000);
+    return call(path, init, tries + 1);
   }
   if (!res.ok) {
     const msg = `${path} returned ${res.status}: ${(await res.text()).slice(0, 400)}`;

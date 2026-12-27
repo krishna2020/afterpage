@@ -1,5 +1,5 @@
 import { CARD_SCHEMA, cardPrompt, clip, hasWords, overlap, quoted, toCard, wordCount } from './card.ts';
-import type { Book, Question, Slide, Turn } from './db.ts';
+import type { Book, Question, Slide, Summary, Turn } from './db.ts';
 import { isWritten, type Language, LANGUAGES, writeIn } from './language.ts';
 import { chatJSON, FatalError, parsePage } from './sarvam.ts';
 import { matchTitle, titleIn } from './titles.ts';
@@ -166,6 +166,7 @@ const intro = (b: Book) =>
   JSON.stringify(b.cards.slice(0, 30).map((c) => ({ page: c.page, passage: c.passage, takeaway: c.takeaway, reader_note: c.note, questions: c.turns.map((t) => t.q) })));
 
 export const makeStory = (b: Book, language: Language) => twice(() => writeStory(b, language));
+export const makeSummary = (o: { book: Book; reader: Reader; focus: string; language: Language }) => twice(() => writeSummary(o));
 export const makeQuiz = (b: Book, language: Language) => twice(() => writeQuiz(b, language));
 
 async function writeStory(b: Book, language: Language): Promise<Slide[]> {
@@ -182,6 +183,32 @@ async function writeStory(b: Book, language: Language): Promise<Slide[]> {
     .filter((s: Slide) => isWritten(s.title, language) && isWritten(s.body, language));
   if (slides.length < 2) throw new Error('story had no usable slides');
   return slides;
+}
+
+async function writeSummary(o: { book: Book; reader: Reader; focus: string; language: Language }): Promise<Summary['sections']> {
+  const cards = o.book.cards.slice(0, 40);
+  const r = await chatJSON({
+    model: 'sarvam-105b', name: 'summary', maxTokens: 3000,
+    schema: list('sections', { title: { type: 'string' }, body: { type: 'string' }, cards: { type: 'array', items: { type: 'integer' } } }),
+    content: `A reader saved these cards while reading the book ${quoted(o.book.title)}${o.book.author ? ' by ' + o.book.author : ''}: lines they marked, screenshots they pasted, their own notes and the questions they asked. Cards, numbered: ` +
+      JSON.stringify(cards.map((c, i) => ({ n: i + 1, page: c.page, passage: c.passage, takeaway: c.takeaway, reader_note: c.note, questions: c.turns.map((t) => t.q) }))) + '\n' +
+      // Other books stay out: given the shelf, the model mixes their ideas into this one.
+      `What you know about them: ${JSON.stringify(o.reader.memories.slice(0, 40))}.\n` + (o.focus ? `What they want from this summary: ${quoted(o.focus)}.\n` : '') +
+      'Write them a summary of the book as they read it, so they remember it. Group cards that are about the same idea, and explain each idea in plain words, as one connected picture of what they took from the book. ' +
+      'Weave in their own notes as part of the idea, without announcing them. Where they asked a question, explain the point it was about if the cards cover it, otherwise name it as something to look for; do not retell their question. ' +
+      'If something you know about them truly fits, connect to it once; never make up facts about them. ' +
+      'Use only what these cards contain: do not add ideas from the book, or from anywhere else, that are not on a card. ' +
+      `Write it in ${LANGUAGES[o.language].name}${o.language === 'en-IN' ? ', in plain words' : ', using its own script, everyday spoken words and the respectful form of "you"'}, speaking to them as "you". ` +
+      'Return "sections": 3 to 6, the last one on what to try or remember first. Each has "title" (8 words at most), "body" (2 to 4 spoken sentences, 70 words at most, no lists, symbols or page numbers) and "cards" (the "n" of every card it draws on).',
+  });
+  const sections = (r.data.sections || []).slice(0, 7)
+    .map((s: any) => ({
+      title: clip(s.title, 100).trim(), body: clip(s.body, 900).trim(),
+      cards: [...new Set((Array.isArray(s.cards) ? s.cards : []).filter((n: unknown) => Number.isInteger(n) && cards[(n as number) - 1]))].map((n) => cards[(n as number) - 1].id),
+    }))
+    .filter((s: Summary['sections'][number]) => s.cards.length && isWritten(s.title, o.language) && isWritten(s.body, o.language));
+  if (sections.length < 2) throw new Error('summary had too few usable sections');
+  return sections;
 }
 
 async function writeQuiz(b: Book, language: Language): Promise<Question[]> {

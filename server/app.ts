@@ -3,7 +3,7 @@ import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { getCookie, setCookie } from 'hono/cookie';
 import { HTTPException } from 'hono/http-exception';
-import { answerMore, answerPage, learnFrom, makeCard, makeQuiz, makeStory, type PageReader, type Reader, readIntent, readMarks, readPage, usableMarks } from './ai.ts';
+import { answerMore, answerPage, learnFrom, makeCard, makeQuiz, makeStory, makeSummary, type PageReader, type Reader, readIntent, readMarks, readPage, usableMarks } from './ai.ts';
 import type { CardFields } from './card.ts';
 import { type Book, type Store, UNSORTED, type User } from './db.ts';
 import { isLanguage, type Language, LANGUAGES } from './language.ts';
@@ -11,6 +11,8 @@ import { normalisePhoto, thumbnail } from './photo.ts';
 import { FatalError, speak, transcribe } from './sarvam.ts';
 
 type Env = { Variables: { user: User } };
+
+const spoken = (s: { title: string; body: string }) => `${s.title.replace(/[.?!।]+$/, '')}. ${s.body}`;
 
 const fail = (status: 400 | 401 | 404 | 409 | 422, message: string) => new HTTPException(status, { message });
 
@@ -315,13 +317,49 @@ export function createApp(store: Store, reader: PageReader, { autoStory = true }
     return c.json({ ok: true });
   });
 
+  const summarising = new Map<string, Promise<void>>();
+  const latestSummary = new Map<string, string>(); // book id to its most recent request, which alone may save
+  app.post('/api/books/:id/summary', async (c) => {
+    const user = c.get('user');
+    const { focus } = await c.req.json<any>().catch(() => ({}));
+    const b = ownBook(c); // read with no wait before writing starts, so cards and revision agree
+    enoughCards(b);
+    if (b.title === UNSORTED) throw fail(400, 'Move these pages to their books first.');
+    const wish = typeof focus === 'string' ? focus.trim().slice(0, 500) : '';
+    const rev = store.rev(b.id);
+    const key = JSON.stringify([b.id, rev, user.language, wish]);
+    latestSummary.set(b.id, key);
+    let p = summarising.get(key);
+    if (!p) {
+      p = makeSummary({ book: b, reader: readerOf(user), focus: wish, language: user.language }).then((sections) => {
+        if (latestSummary.get(b.id) !== key) return;
+        store.saveSummary(b.id, rev, { language: user.language, focus: wish, sections });
+        store.log(user.id, 'summary_built', b.id);
+      }).finally(() => summarising.delete(key));
+      summarising.set(key, p);
+    }
+    await p;
+    return c.json({ book: ownBook(c) });
+  });
+
+  app.get('/api/books/:id/summary/:n/audio', async (c) => {
+    const user = c.get('user');
+    const b = ownBook(c);
+    const n = Number(c.req.param('n'));
+    const section = b.summary?.sections[n];
+    if (!b.summary || !section) throw fail(404, 'That part of the summary was not found.');
+    const mp3 = await narrate(user.id, spoken(section), b.summary.language);
+    if (n === 0) store.log(user.id, 'summary_played', b.id);
+    return c.body(mp3, 200, { 'Content-Type': 'audio/mpeg' });
+  });
+
   app.get('/api/books/:id/story/:n/audio', async (c) => {
     const user = c.get('user');
     const b = ownBook(c);
     const n = Number(c.req.param('n'));
     const slide = b.story?.[n];
     if (!slide || !b.storyLanguage) throw fail(404, 'That slide was not found.');
-    const text = `${slide.title.replace(/[.?!।]+$/, '')}. ${slide.body}`;
+    const text = spoken(slide);
     // The example book is the same for everyone; readers' own books are cached per reader.
     const mp3 = await narrate(b.example ? 'example' : user.id, text, b.storyLanguage);
     if (n === 0) store.log(user.id, 'story_played', b.id);

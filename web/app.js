@@ -133,7 +133,16 @@ async function shrink(file) {
 
 // "Add" waits while a photo is being shrunk or a voice note is being written down.
 let pending = 0;
-const hold = (d) => { pending += d; $('add').disabled = pending > 0; };
+let writingSummary = false;
+const lockSummary = () => {
+  const w = $('writeSummary');
+  if (w) w.disabled = pending > 0 || writingSummary || w.dataset.few === '1';
+};
+const hold = (d) => {
+  pending += d;
+  $('add').disabled = pending > 0;
+  lockSummary();
+};
 
 function setPhoto(blob) {
   if ($('preview').src) URL.revokeObjectURL($('preview').src);
@@ -245,6 +254,11 @@ function voiceButton(btn, live, msg, onText) {
       return;
     } finally {
       btn.disabled = false;
+    }
+    // The reader left while the microphone was starting, so nothing on screen could stop this recording.
+    if (!btn.isConnected || !btn.offsetParent) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
     }
     const chunks = [];
     const rec = new MediaRecorder(stream);
@@ -491,7 +505,7 @@ const player = (() => {
 // The server writes stories as cards come in; this fetches the latest, or waits for it.
 async function ensureStory() {
   const b = current();
-  if (b.story || b.cards.length < 2 || b.example) return;
+  if (view === 'summary' || b.story || b.cards.length < 2 || b.example) return;
   $('storyMsg').textContent = 'Writing your story…';
   try {
     putBook((await apiJSON(`/books/${b.id}/story`, { method: 'POST', body: { ifMissing: true } })).book);
@@ -505,10 +519,12 @@ function setView(v) {
   view = v;
   player.stop();
   renderStory();
+  if (v !== 'summary') ensureStory();
   if (v === 'collage') api(`/books/${current().id}/collage`, { method: 'POST' }).catch(() => {});
 }
 $('asStory').addEventListener('click', () => setView('story'));
 $('asCollage').addEventListener('click', () => setView('collage'));
+$('asSummary').addEventListener('click', () => setView('summary'));
 
 function renderCollage(b) {
   const tile = (c, cls, ...kids) => h('button', { class: 'tile ' + cls, type: 'button', onclick: () => openCard(c.id) }, kids);
@@ -519,10 +535,80 @@ function renderCollage(b) {
   ].filter(Boolean)));
 }
 
+/* ---------- summary ---------- */
+// A summary focus recording whose Speak button is gone or out of sight cannot be stopped by the reader, so it is finished now.
+function finishHiddenRecording() {
+  if (recorder?.btn.dataset.summary && (!recorder.btn.isConnected || view !== 'summary' || $('v-story').hidden)) recorder.rec.stop();
+}
+
+const focusOf = {}; // what the reader typed or said to focus on, by book, kept across redraws
+
+function renderSummary(b, ctl) {
+  const box = $('summary'), msg = $('storyMsg');
+  msg.textContent = '';
+  if (b.title === UNSORTED) {
+    box.replaceChildren(h('p', { class: 'muted', style: 'margin:0' }, 'Move these pages to their books first, then each book gets its own summary.'));
+    return;
+  }
+  if (b.cards.length < 2 && !b.summary) {
+    box.replaceChildren(h('p', { class: 'muted', style: 'margin:0' }, 'Save at least two cards from this book: mark lines and snap the page, paste a screenshot, or ask about a page. Then write its summary.'));
+    return;
+  }
+  const byId = new Map(b.cards.map((c) => [c.id, c]));
+  const parts = (b.summary?.sections || []).map((s, i) => {
+    const used = s.cards.map((id) => byId.get(id)).filter(Boolean);
+    return h('div', { class: 'card part', lang: b.summary.language }, h('h3', null, s.title), h('p', null, s.body),
+      used.length && h('div', { class: 'from', lang: 'en' }, h('small', { class: 'muted' }, 'From your cards'),
+        ...used.map((c) => h('button', { class: 'src', type: 'button', title: c.takeaway, onclick: () => openCard(c.id) },
+          c.thumb ? h('img', { src: c.thumb, alt: '' }) : h('span', { class: 'q' }, c.turns[0] ? '?' : '“'),
+          h('span', null, c.page ? pageLabel(c.page) : c.takeaway.split(/\s+/).slice(0, 3).join(' ') + '…')))));
+  });
+  const focus = h('input', { type: 'text', id: 'summaryFocus', maxlength: 500, value: focusOf[b.id] ?? b.summary?.focus ?? '',
+    placeholder: 'Optional: what to focus on, e.g. using it with my team', oninput: () => { focusOf[b.id] = focus.value; } });
+  const live = h('span', { class: 'muted' });
+  const mic = h('button', { class: 'btn', type: 'button' }, 'Speak');
+  mic.dataset.summary = '1';
+  // Goes to whichever focus field is on screen when the words arrive, since a redraw replaces this one.
+  voiceButton(mic, live, msg, (text) => {
+    focusOf[b.id] = ((focusOf[b.id] ?? b.summary?.focus ?? '').trimEnd() + ' ' + text).trim().slice(0, 500);
+    if (current().id === b.id && $('summaryFocus')) $('summaryFocus').value = focusOf[b.id];
+  });
+  const ask = h('div', { class: 'field' }, h('label', { for: 'summaryFocus' }, 'Anything to focus on?'), h('div', { class: 'detailask' }, focus, mic), live);
+  box.replaceChildren(...[
+    b.summary && !b.summaryCurrent && h('p', { class: 'muted', style: 'margin:0' }, 'Your cards changed after this was written. Write it again to include them.'),
+    ...parts,
+    ask,
+  ].filter(Boolean));
+  const write = h('button', { class: 'btn' + (b.summary && b.summaryCurrent ? '' : ' primary'), type: 'button', id: 'writeSummary', 'data-few': b.cards.length < 2 ? '1' : '0', disabled: pending > 0 || writingSummary || b.cards.length < 2, onclick: async () => {
+    player.stop();
+    writingSummary = true;
+    try {
+      await busy(write, 'Writing…', msg, async () => {
+        putBook((await apiJSON(`/books/${b.id}/summary`, { method: 'POST', body: { focus: focus.value } })).book);
+      });
+    } finally {
+      writingSummary = false;
+    }
+    if (current().id === b.id && view === 'summary' && !msg.textContent) renderStory();
+    else lockSummary();
+  } }, b.summary ? 'Write it again' : 'Write my summary');
+  if (b.summary) {
+    const play = h('button', { class: 'btn primary', type: 'button', onclick: () => {
+      if (player.owner === play) return player.stop();
+      return player.start(play, b.summary.sections.map((_, i) => `/books/${b.id}/summary/${i}/audio`), msg, (i) => {
+        parts.forEach((p, k) => p.classList.toggle('now', k === i));
+        parts[i]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    } }, 'Listen');
+    ctl.push(play);
+  }
+  ctl.push(write);
+}
+
 function renderStory() {
   const b = current(), ctl = [];
   player.stop();
-  $('storyHead').replaceChildren(...bookHead(b, 'Your takeaways as a short story').filter(Boolean));
+  $('storyHead').replaceChildren(...bookHead(b, { story: 'Your takeaways as a short story', collage: 'Everything you kept', summary: 'The book as you read it' }[view]).filter(Boolean));
   const build = (label) => h('button', { class: 'btn' + (b.story ? '' : ' primary'), type: 'button', onclick: (e) =>
     { player.stop(); return busy(e.currentTarget, 'Writing…', $('storyMsg'), async () => {
       putBook((await apiJSON(`/books/${b.id}/story`, { method: 'POST' })).book);
@@ -530,9 +616,18 @@ function renderStory() {
     }); } }, label);
   $('asStory').setAttribute('aria-pressed', String(view === 'story'));
   $('asCollage').setAttribute('aria-pressed', String(view === 'collage'));
+  $('asSummary').setAttribute('aria-pressed', String(view === 'summary'));
+  $('summary').hidden = view !== 'summary';
   $('collage').hidden = view !== 'collage';
   renderCollage(b);
   $('slides').hidden = !b.story || view !== 'story';
+  if (view === 'summary') {
+    renderSummary(b, ctl);
+    $('storyCtl').replaceChildren(...ctl);
+    finishHiddenRecording();
+    return;
+  }
+  finishHiddenRecording();
   $('slides').replaceChildren(...(b.story || []).map((s, i) =>
     h('div', { class: 'slide', lang: b.storyLanguage }, h('div', { class: 'n' }, `${i + 1} / ${b.story.length}`), h('h3', null, h('span', null, s.title)), h('p', null, s.body))));
   if (b.story) {

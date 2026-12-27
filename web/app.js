@@ -49,10 +49,24 @@ function select(id) {
 }
 
 // Runs a slow action from a button: disabled with a busy label, any error shown in `msg`.
+// Fixed icon markup, set with innerHTML because `h` builds HTML elements only.
+const ICONS = {
+  send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  stop: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>',
+};
+const iconButton = (name, label, cls = '') => {
+  const b = h('button', { class: `btn icon ${cls}`.trim(), type: 'button', 'aria-label': label, title: label });
+  b.innerHTML = ICONS[name];
+  return b;
+};
+
 async function busy(btn, label, msg, fn) {
   const text = btn.textContent;
+  const icon = btn.classList.contains('icon');
   btn.disabled = true;
-  btn.textContent = label;
+  if (icon) btn.classList.add('working');
+  else btn.textContent = label;
   msg.textContent = '';
   try {
     await fn();
@@ -60,7 +74,8 @@ async function busy(btn, label, msg, fn) {
     msg.textContent = e.message;
   } finally {
     btn.disabled = false;
-    btn.textContent = text;
+    if (icon) btn.classList.remove('working');
+    else btn.textContent = text;
   }
 }
 
@@ -239,7 +254,17 @@ let recorder = null;
 // One button that starts and stops a recording, then hands over what was said.
 function voiceButton(btn, live, msg, onText) {
   btn.hidden = !canRecord;
-  const idle = btn.textContent;
+  const icon = btn.classList.contains('icon');
+  const idle = icon ? btn.innerHTML : btn.textContent;
+  const idleLabel = btn.getAttribute('aria-label');
+  const show = (recording) => {
+    if (!icon) btn.textContent = recording ? 'Stop and use this' : idle;
+    else {
+      btn.innerHTML = recording ? ICONS.stop : idle;
+      btn.setAttribute('aria-label', recording ? 'Stop and use this' : idleLabel);
+      btn.title = btn.getAttribute('aria-label');
+    }
+  };
   btn.addEventListener('click', async () => {
     if (recorder) { if (recorder.btn === btn) recorder.rec.stop(); return; }
     player.stop();
@@ -268,7 +293,7 @@ function voiceButton(btn, live, msg, onText) {
     tick();
     const ticker = setInterval(tick, 500);
     const limit = setTimeout(() => rec.stop(), MAX_RECORDING_MS);
-    btn.textContent = 'Stop and use this';
+    show(true);
     btn.classList.add('recording');
     hold(1);
     rec.ondataavailable = (e) => chunks.push(e.data);
@@ -278,7 +303,7 @@ function voiceButton(btn, live, msg, onText) {
       stream.getTracks().forEach((t) => t.stop());
       recorder = null;
       btn.classList.remove('recording');
-      btn.textContent = idle;
+      show(false);
       if (mine.discard) { live.textContent = ''; hold(-1); return; }
       live.textContent = 'Writing down what you said…';
       btn.disabled = true;
@@ -323,16 +348,17 @@ function openCard(id, playAnswer = false) {
   if (!c) return;
   const msg = h('p', { class: 'msg', role: 'status' });
   const turn = (t, i) => {
-    const btn = h('button', { class: 'btn', type: 'button', onclick: () => listen() }, 'Listen');
+    const btn = h('button', { class: 'btn small', type: 'button', onclick: () => listen() }, 'Hear the answer');
     const listen = () => (player.owner === btn ? player.stop() : player.start(btn, [`/cards/${c.id}/answers/${i}/audio`], msg));
-    const el = h('div', { class: 'turn' }, h('p', { class: 'q0' }, t.q), h('p', { lang: t.language }, t.a), h('div', null, btn));
+    const el = h('div', { class: 'turn' }, h('div', { class: 'qrow' }, h('p', { class: 'q0' }, t.q), btn), h('p', { lang: t.language }, t.a));
     el.listen = listen;
     return el;
   };
   const turns = c.turns.map(turn);
-  const input = h('input', { type: 'text', 'aria-label': 'Ask about this page', placeholder: turns.length ? 'Ask more, in any language' : 'Ask about this, in any language', maxlength: 1000 });
-  const send = h('button', { class: 'btn primary', type: 'button', onclick: () => askTyped() }, 'Ask');
-  const mic = h('button', { class: 'btn', type: 'button' }, 'Speak');
+  const input = h('input', { type: 'text', 'aria-label': 'Ask about this page', placeholder: turns.length ? 'Type a follow-up, in any language' : 'Type a question, in any language', maxlength: 1000 });
+  const send = iconButton('send', 'Send', 'inside');
+  send.onclick = () => askTyped();
+  const mic = iconButton('mic', 'Ask by voice', 'round');
   const live = h('span', { class: 'muted' });
   const ask = (question) => {
     if (!question.trim()) return;
@@ -378,7 +404,7 @@ function openCard(id, playAnswer = false) {
     h('p', { class: 'take' }, c.takeaway),
     c.note && h('p', { class: 'muted', style: 'margin:0' }, 'Your note: ' + c.note),
     ...turns,
-    !b.example && h('div', { class: 'detailask' }, input, send, mic),
+    !b.example && h('div', { class: 'detailask' }, h('div', { class: 'askbox' }, input, send), mic),
     live, msg,
     !unsorted && mover,
     h('button', { class: 'btn', type: 'button', onclick: () => $('detail').close() }, 'Close'),
@@ -453,7 +479,7 @@ const player = (() => {
   const stop = () => {
     if (!owner) return;
     run++;
-    owner.textContent = 'Listen';
+    owner.textContent = owner.dataset.idle;
     owner = null;
     audio.pause();
   };
@@ -467,6 +493,7 @@ const player = (() => {
       prime();
       const mine = ++run;
       owner = btn;
+      btn.dataset.idle ??= btn.textContent;
       btn.textContent = 'Stop';
       msg.textContent = '';
       try {
@@ -536,7 +563,7 @@ function renderCollage(b) {
 }
 
 /* ---------- summary ---------- */
-// A summary focus recording whose Speak button is gone or out of sight cannot be stopped by the reader, so it is finished now.
+// A summary focus recording whose voice button is gone or out of sight cannot be stopped by the reader, so it is finished now.
 function finishHiddenRecording() {
   if (recorder?.btn.dataset.summary && (!recorder.btn.isConnected || view !== 'summary' || $('v-story').hidden)) recorder.rec.stop();
 }
@@ -566,7 +593,7 @@ function renderSummary(b, ctl) {
   const focus = h('input', { type: 'text', id: 'summaryFocus', maxlength: 500, value: focusOf[b.id] ?? b.summary?.focus ?? '',
     placeholder: 'Optional: what to focus on, e.g. using it with my team', oninput: () => { focusOf[b.id] = focus.value; } });
   const live = h('span', { class: 'muted' });
-  const mic = h('button', { class: 'btn', type: 'button' }, 'Speak');
+  const mic = h('button', { class: 'btn', type: 'button' }, 'Say it');
   mic.dataset.summary = '1';
   // Goes to whichever focus field is on screen when the words arrive, since a redraw replaces this one.
   voiceButton(mic, live, msg, (text) => {
@@ -599,7 +626,7 @@ function renderSummary(b, ctl) {
         parts.forEach((p, k) => p.classList.toggle('now', k === i));
         parts[i]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       });
-    } }, 'Listen');
+    } }, 'Play the summary');
     ctl.push(play);
   }
   ctl.push(write);
@@ -635,7 +662,7 @@ function renderStory() {
       if (player.owner === play) return player.stop();
       const show = view === 'story' ? goSlide : (i) => { const t = $('collage').children; t[Math.floor((i * t.length) / b.story.length)]?.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
       return player.start(play, b.story.map((_, i) => `/books/${b.id}/story/${i}/audio`), $('storyMsg'), show);
-    } }, 'Listen');
+    } }, 'Play the story');
     if (view === 'story') {
       ctl.push(
         h('button', { class: 'btn', type: 'button', onclick: () => stepSlide(-1) }, 'Previous'),

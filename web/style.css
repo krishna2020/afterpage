@@ -84,8 +84,19 @@ dialog .cards>img{width:100%;border-radius:10px;border:1px solid var(--line)}
 .turn{display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--line);padding-top:12px}
 .turn .q0{font-weight:600;margin:0}
 .turn p{margin:0}
-.detailask{display:flex;gap:8px}
+.detailask{display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);padding-top:14px;margin-top:6px}
+.askbox{position:relative;flex:1;min-width:0}
+.qrow{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.btn.small{padding:5px 10px;font-size:13px;white-space:nowrap;flex:none}
+.btn.icon{display:inline-grid;place-items:center;padding:0;width:44px;height:44px;flex:none}
+.btn.icon svg{width:20px;height:20px}
+.btn.icon.round{border-radius:50%}
+.btn.icon.inside{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:36px;height:36px;border:0;background:var(--accent);color:var(--on-accent);border-radius:8px}
+.btn.icon.working svg{animation:pulse 1s ease-in-out infinite alternate}
+@keyframes pulse{to{opacity:.3}}
 .detailask input,.panel select,dialog select,dialog input[type=text]{border:1px solid var(--line);background:var(--paper);border-radius:10px;padding:10px 12px;min-width:0;flex:1;width:100%}
+/* Room on the right for the Send icon inside the box. */
+.detailask input[type=text]{padding-right:46px}
 .memory{display:flex;gap:8px;align-items:baseline;justify-content:space-between;border-bottom:1px solid var(--line);padding:6px 0}
 .key{font-family:ui-monospace,Menlo,monospace;font-size:20px;letter-spacing:.08em;margin:0;padding:10px 12px;border:1px dashed var(--line);border-radius:10px;text-align:center;user-select:all}
 dialog label{font-weight:600;font-size:14px}

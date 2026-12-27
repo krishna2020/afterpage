@@ -551,3 +551,12 @@ test('when two summaries are asked for at once, the later request is the one kep
   await Promise.all([first, second]);
   assert.equal((await r.req('/state')).body.books.find((b: any) => b.id === book.id).summary.focus, 'second');
 });
+
+test('page files are revalidated on every load, so a deploy reaches open browsers', async () => {
+  const app = createApp(openStore(':memory:'), 'gemma4', { autoStory: false });
+  for (const path of ['/', '/app.js', '/style.css']) {
+    const res = await app.request(path);
+    assert.equal(res.status, 200, path);
+    assert.equal(res.headers.get('cache-control'), 'no-cache', path);
+  }
+});

@@ -399,6 +399,7 @@ export function createApp(store: Store, reader: PageReader, { autoStory = true }
   });
 
   app.all('/api/*', () => { throw fail(404, 'Not found.'); });
-  app.use('*', serveStatic({ root: './web' }));
+  // Browsers must check for a newer page and script on every load, or they keep running an old app.js after a deploy.
+  app.use('*', serveStatic({ root: './web', onFound: (_path, c) => { c.header('Cache-Control', 'no-cache'); } }));
   return app;
 }

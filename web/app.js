@@ -155,9 +155,48 @@ const lockSummary = () => {
 };
 const hold = (d) => {
   pending += d;
-  $('add').disabled = pending > 0;
+  $('add').disabled = pending > 0 || sending;
+  if (batch.length) $('mic').disabled = true;
   lockSummary();
 };
+
+// Pages picked together are read one after another, each through the same path as a single snap.
+const MAX_BATCH = 10;
+const MAX_FILE_BYTES = 25 * 1024 * 1024; // larger files are too slow to decode on a phone
+const NOTE_HINT = $('note').placeholder;
+let batch = []; // { blob, format, url, state: 'waiting' | 'reading' | 'done' | 'failed', error }
+
+function renderBatch() {
+  $('batch').hidden = !batch.length;
+  $('batch').replaceChildren(...batch.map((p, i) => h('figure', { class: 'b-' + p.state, title: p.error || '' },
+    h('img', { src: p.url, alt: `Page ${i + 1}` }),
+    h('figcaption', null, { waiting: String(i + 1), reading: '…', done: '✓', failed: '!' }[p.state]),
+    !sending && h('button', { class: 'rm', type: 'button', 'aria-label': `Remove page ${i + 1}`, onclick: () => removePage(i) }, '×'))));
+  const many = batch.length > 0;
+  $('note').disabled = many || sending;
+  $('note').placeholder = many ? 'With several pages, each page’s marked lines or key idea become cards. To ask about a page, snap it on its own.' : NOTE_HINT;
+  $('mic').disabled = many || sending;
+}
+
+// Shows what is picked: one photo as a preview (it can carry a note), two or more as a strip of pages.
+function showPicks(list) {
+  for (const p of batch) URL.revokeObjectURL(p.url);
+  batch = [];
+  if (list.length === 1) {
+    setPhoto(list[0].blob);
+    photoFormat = list[0].format;
+  } else {
+    setPhoto(null);
+    batch = list.map((p) => ({ blob: p.blob, format: p.format, url: URL.createObjectURL(p.blob), state: p.state === 'failed' ? 'failed' : 'waiting', error: p.error || '' }));
+    // A batch has no note, so a voice note still being recorded for Snap is dropped.
+    if (batch.length && recorder?.btn === $('mic')) { recorder.discard = true; recorder.rec.stop(); }
+    if (batch.length) $('pickLabel').textContent = batch.length < MAX_BATCH ? `${batch.length} pages added. Tap to add more (up to ${MAX_BATCH}).` : `${MAX_BATCH} pages added, the most at once.`;
+  }
+  renderBatch();
+}
+
+const picked = () => (photo ? [{ blob: photo, format: photoFormat }] : batch.filter((p) => p.state !== 'done'));
+const removePage = (i) => showPicks(batch.filter((_, k) => k !== i));
 
 function setPhoto(blob) {
   if ($('preview').src) URL.revokeObjectURL($('preview').src);
@@ -165,46 +204,57 @@ function setPhoto(blob) {
   $('preview').hidden = !blob;
   if (blob) $('preview').src = URL.createObjectURL(blob);
   else $('preview').removeAttribute('src');
-  $('pickLabel').textContent = blob ? 'Page photo added. Tap to change it.' : 'Take or choose a photo of the page';
+  $('pickLabel').textContent = blob ? 'Page photo added. Tap to add more pages.' : 'Take or choose a photo of the page';
 }
 
-let picks = 0; // a slow earlier image must not replace a later one
-async function usePhoto(file, format) {
-  const pick = ++picks;
+// New photos join the ones already picked; picks are handled in order, shrunk one at a time so a phone never holds them all decoded.
+let pickQueue = Promise.resolve();
+const usePhotos = (files, format) => (pickQueue = pickQueue.then(() => addPhotos(files, format)));
+async function addPhotos(files, format) {
+  const images = files.filter((f) => f.type.startsWith('image/') || !f.type);
+  const fit = images.filter((f) => f.size <= MAX_FILE_BYTES);
+  const notes = [];
+  if (!images.length) notes.push('Those files are not images.');
+  if (fit.length < images.length) notes.push(`${images.length - fit.length} photo${images.length - fit.length > 1 ? 's were' : ' was'} over 25 MB and left out.`);
+  const room = MAX_BATCH - picked().length;
+  if (fit.length > room) notes.push(room > 0 ? `Only ${room} more page${room > 1 ? 's fit' : ' fits'} (${MAX_BATCH} at most); snap the rest next.` : `${MAX_BATCH} pages are already picked; send them first.`);
+  const chosen = fit.slice(0, Math.max(0, room));
   $('snapMsg').textContent = '';
-  $('pickLabel').textContent = 'Getting the photo ready…';
-  hold(1);
-  try {
-    const small = await shrink(file);
-    if (pick !== picks) return;
-    setPhoto(small);
-    photoFormat = format;
-  } catch {
-    if (pick !== picks) return;
-    setPhoto(null);
-    $('snapMsg').textContent = 'That image could not be read. Try a JPEG or PNG photo.';
-  } finally {
-    hold(-1);
+  if (chosen.length) {
+    hold(1);
+    const label = $('pickLabel').textContent;
+    try {
+      const added = [];
+      for (const [i, f] of chosen.entries()) {
+        $('pickLabel').textContent = chosen.length > 1 ? `Getting page ${i + 1} of ${chosen.length} ready…` : 'Getting the photo ready…';
+        try { added.push({ blob: await shrink(f), format }); } catch { notes.push(chosen.length > 1 ? `Photo ${i + 1} could not be read and was left out.` : 'That image could not be read. Try a JPEG or PNG photo.'); }
+      }
+      if (added.length) showPicks([...picked(), ...added]);
+      else $('pickLabel').textContent = label;
+    } finally {
+      hold(-1);
+    }
   }
+  $('snapMsg').textContent = notes.join(' ');
 }
 
 $('photo').addEventListener('change', (e) => {
-  const file = e.target.files[0];
-  if (file) usePhoto(file, 'physical');
+  const files = [...e.target.files];
+  if (files.length) usePhotos(files, 'physical');
   e.target.value = '';
 });
 
 addEventListener('paste', (e) => {
-  const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith('image/'));
-  if (!file || sending || document.querySelector('dialog[open]')) return;
+  const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
+  if (!files.length || sending || document.querySelector('dialog[open]')) return;
   e.preventDefault();
   location.hash = '#snap';
-  usePhoto(file, 'digital');
+  usePhotos(files, 'digital');
 });
 
-async function talk(text, title, photo = null) {
+async function talk(text, title, photo = null, format = photoFormat) {
   const form = new FormData();
-  if (photo) { form.append('photo', photo, 'page.jpg'); form.append('format', photoFormat); }
+  if (photo) { form.append('photo', photo, 'page.jpg'); form.append('format', format); }
   form.append('text', text);
   form.append('title', title);
   const r = await apiJSON('/talk', { method: 'POST', body: form });
@@ -218,10 +268,67 @@ let sending = false;
 async function captureLocked(fn) {
   const lock = (on) => { sending = on; for (const id of ['photo', 'note', 'title', 'mic']) $(id).disabled = on; };
   lock(true);
-  try { return await fn(); } finally { lock(false); }
+  try { return await fn(); } finally { lock(false); renderBatch(); }
+}
+
+let stopAfterPage = false;
+$('stopBatch').addEventListener('click', () => { stopAfterPage = true; $('stopBatch').disabled = true; });
+
+// Failed pages stay picked so Go tries them again; pages read fine are cleared.
+async function sendBatch() {
+  const todo = batch.filter((p) => p.state !== 'done');
+  let title = $('title').value.trim();
+  let last = null, failed = 0;
+  stopAfterPage = false;
+  $('stopBatch').hidden = false;
+  $('stopBatch').disabled = false;
+  $('add').disabled = true;
+  $('snapMsg').textContent = '';
+  try {
+    await captureLocked(async () => {
+      for (const [i, p] of todo.entries()) {
+        if (stopAfterPage) break;
+        $('add').textContent = `Reading page ${i + 1} of ${todo.length}…`;
+        p.state = 'reading';
+        renderBatch();
+        try {
+          const r = await talk('', title, p.blob, p.format);
+          p.state = 'done';
+          last = r;
+          // Later pages rarely show the title, so they follow the book found on an earlier page.
+          if (!title && r.book.title !== UNSORTED) title = r.book.title;
+        } catch (e) {
+          p.state = 'failed';
+          p.error = e.message;
+          failed++;
+        }
+        renderBatch();
+      }
+    });
+  } finally {
+    $('add').textContent = 'Go';
+    $('add').disabled = pending > 0 || sending;
+    $('stopBatch').hidden = true;
+  }
+  const read = batch.filter((p) => p.state === 'done').length;
+  const failedPage = batch.findIndex((p) => p.state === 'failed');
+  const parts = [`${read} page${read === 1 ? '' : 's'} added.`];
+  if (failed) parts.push(`${failed} could not be read (page ${failedPage + 1}: ${batch[failedPage].error})`);
+  const left = batch.filter((p) => p.state !== 'done');
+  // A batch sends no note, so whatever was typed before it must not ride along with a retry or the next snap.
+  $('note').value = '';
+  showPicks(left);
+  if (left.length) $('pickLabel').textContent = `${left.length} page${left.length > 1 ? 's' : ''} not added yet. Tap Go to try again, or tap here to add more.`;
+  if (last) select(last.book.id);
+  // With pages left over the reader stays on Snap to see why; otherwise the new cards are shown.
+  if (left.length || !last) { $('snapMsg').textContent = parts.join(' '); render(); return; }
+  location.hash = '#deck';
+  render();
 }
 
 $('add').addEventListener('click', () => {
+  if (sending) return;
+  if (batch.length) { player.prime(); return sendBatch(); }
   if (!photo && !$('note').value.trim()) {
     $('snapMsg').textContent = 'Add a photo of the page, or say something first.';
     return;
@@ -280,8 +387,8 @@ function voiceButton(btn, live, msg, onText) {
     } finally {
       btn.disabled = false;
     }
-    // The reader left while the microphone was starting, so nothing on screen could stop this recording.
-    if (!btn.isConnected || !btn.offsetParent) {
+    // The reader left while the microphone was starting, or picked a batch that takes no note, so this recording is dropped.
+    if (!btn.isConnected || !btn.offsetParent || (btn === $('mic') && batch.length)) {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
@@ -325,7 +432,7 @@ function voiceButton(btn, live, msg, onText) {
   });
 }
 
-voiceButton($('mic'), $('live'), $('snapMsg'), (text) => { $('note').value = ($('note').value.trimEnd() + ' ' + text).trim(); });
+voiceButton($('mic'), $('live'), $('snapMsg'), (text) => { if (batch.length) return; $('note').value = ($('note').value.trimEnd() + ' ' + text).trim(); });
 voiceButton($('markMic'), $('markLive'), $('shelfMsg'), async (text) => {
   const b = current();
   const r = await talk(text, b.example || b.title === UNSORTED ? '' : b.title);

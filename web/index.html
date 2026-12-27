@@ -45,10 +45,11 @@
   <h2>Snap a page</h2>
   <label class="pick" for="photo">
     <img id="preview" alt="" hidden>
-    <span><strong id="pickLabel">Take or choose a photo of the page</strong><br><span class="muted">Mark lines with a pen first and each becomes a card. Or paste an e-book screenshot.</span></span>
+    <span><strong id="pickLabel">Take or choose a photo of the page</strong><br><span class="muted">Mark lines with a pen first and each becomes a card. Or paste an e-book screenshot. Add up to 10 pages at once.</span></span>
     <!-- No capture attribute: phones offer camera, photo library or files, so e-book screenshots can be picked too. -->
-    <input type="file" id="photo" accept="image/*">
+    <input type="file" id="photo" accept="image/*" multiple>
   </label>
+  <div class="batch" id="batch" hidden></div>
   <div class="field">
     <label for="note">Ask about it, or say what struck you</label>
     <textarea id="note" placeholder="For example: what does she mean here? Ask in any language, or leave empty and Afterpage picks the key idea."></textarea>
@@ -62,7 +63,10 @@
     <input type="text" id="title" placeholder="Leave empty to detect it from the page" list="titles">
     <datalist id="titles"></datalist>
   </div>
-  <button class="btn primary" id="add" type="button">Go</button>
+  <div class="row">
+    <button class="btn primary" id="add" type="button">Go</button>
+    <button class="btn" id="stopBatch" type="button" hidden>Stop after this page</button>
+  </div>
   <p class="msg" id="snapMsg" role="status"></p>
 </section>
 

@@ -35,6 +35,19 @@ button,input,textarea,select{font:inherit;color:inherit}
 .addbook{border:0;background:none;color:var(--accent);text-align:left;padding:8px 10px;cursor:pointer;font-weight:500}
 .sidefoot{margin-top:auto;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 6px 0;border-top:1px solid var(--line)}
 .sidefoot .link{margin-left:0}
+.sidefoot{flex-direction:column;align-items:stretch}
+.sidefoot #aboutBtn{align-self:flex-start}
+.langpick{display:flex;align-items:center;gap:6px}
+.langpick select{flex:1;min-width:0}
+.langpick label{font-size:12px;color:var(--muted)}
+.info{width:20px;height:20px;border-radius:50%;border:1px solid var(--line);background:var(--card);color:var(--muted);font:italic 600 12px/1 var(--book);cursor:pointer;padding:0}
+.info[aria-expanded="true"]{border-color:var(--accent);color:var(--accent)}
+.langtip{margin:10px 6px 0;padding:10px 12px;border-radius:10px;background:var(--tint);font-size:13px;line-height:1.45}
+.langtip.flash{outline:2px solid var(--accent)}
+.langnote{font-size:13px;color:var(--muted);margin:0}
+.langnote .link{margin-left:4px;font-size:13px}
+.langask .row{gap:8px}
+.langask p{margin:0}
 .main{min-width:0;max-width:820px;width:100%;padding:18px 28px 64px;display:flex;flex-direction:column;gap:16px}
 .bar{display:flex;align-items:center;gap:12px}
 .bartitle{flex:1;min-width:0}

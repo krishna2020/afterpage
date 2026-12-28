@@ -384,6 +384,7 @@ function renderHome() {
   const started = own.some((b) => b.cards.length);
   const practice = started ? [recallCard(own), quickQuestion(own)].filter(Boolean) : [];
   $('home').replaceChildren(...[
+    langAsk(),
     started && homeStats(own),
     hero,
     practice.length > 0 && h('div', { class: 'two' }, practice),
@@ -1355,7 +1356,7 @@ function renderSummaryView() {
   const b = current(), ctl = [];
   // The controls are rebuilt below, so narration tied to the old Stop button ends here.
   player.stop();
-  $('summaryHead').replaceChildren(...viewHead('The book as you read it'));
+  $('summaryHead').replaceChildren(...[...viewHead('The book as you read it'), !b.example && langNote(b.summary ? b.summary.language : null)].filter(Boolean));
   renderSummary(b, ctl);
   $('summaryCtl').replaceChildren(...ctl);
   finishHiddenRecording();
@@ -1364,7 +1365,7 @@ function renderSummaryView() {
 function renderStory() {
   const b = current(), ctl = [];
   player.stop();
-  $('storyHead').replaceChildren(...viewHead('How your reading connected'));
+  $('storyHead').replaceChildren(...[...viewHead('How your reading connected'), !b.example && langNote(b.story ? b.storyLanguage || undefined : null)].filter(Boolean));
   const build = (label) => h('button', { class: 'btn' + (b.story ? '' : ' primary'), type: 'button', onclick: (e) =>
     { player.stop(); return busy(e.currentTarget, 'Writing…', $('storyMsg'), async () => {
       putBook((await apiJSON(`/books/${b.id}/story`, { method: 'POST' })).book);
@@ -1399,7 +1400,7 @@ function renderStory() {
 /* ---------- quiz ---------- */
 function renderQuizHead(b) {
   const n = b.stats.right + b.stats.wrong;
-  $('quizHead').replaceChildren(...viewHead(n ? `${b.stats.right} right of ${n} answered so far` : 'Recall beats rereading'));
+  $('quizHead').replaceChildren(...[...viewHead(n ? `${b.stats.right} right of ${n} answered so far` : 'Recall beats rereading'), !b.example && langNote(b.quiz?.length ? undefined : null)].filter(Boolean));
 }
 
 function renderQuiz() {
@@ -1502,16 +1503,70 @@ async function restoreShelf(code, fromLink = false) {
 }
 $('aboutBtn').addEventListener('click', () => { closeDrawer(); renderAbout(); $('about').showModal(); });
 
-/* ---------- start ---------- */
-$('lang').addEventListener('change', async (e) => {
+/* ---------- language ---------- */
+// The reader's language decides what Afterpage writes and narrates; their own words can be in any language.
+let languages = [];
+const NATIVE = { 'hi-IN': 'हिन्दी', 'te-IN': 'తెలుగు' };
+const langName = (code) => languages.find((l) => l.code === code)?.name || 'English';
+const readerLang = () => $('lang').dataset.saved || 'en-IN';
+const LANG_ASKED = 'afterpage.langAsked';
+const langAsked = () => { try { return !!localStorage.getItem(LANG_ASKED); } catch { return true; } };
+const markLangAsked = () => { try { localStorage.setItem(LANG_ASKED, '1'); } catch {} };
+
+async function setLanguage(code) {
+  const before = readerLang();
+  $('lang').value = code;
   try {
-    await api('/settings', { method: 'PUT', body: { language: e.target.value } });
-    e.target.dataset.saved = e.target.value;
+    await api('/settings', { method: 'PUT', body: { language: code } });
+    $('lang').dataset.saved = code;
+    markLangAsked();
   } catch (err) {
-    e.target.value = e.target.dataset.saved;
+    $('lang').value = before;
     alert(err.message);
   }
-});
+  // Only the language lines and Home change; redrawing the other views would reset a quiz in progress.
+  for (const el of document.querySelectorAll('.langnote')) el.replaceWith(langNote(el.made));
+  if (lastTab === 'home') renderHome();
+}
+$('lang').addEventListener('change', (e) => setLanguage(e.target.value));
+const langTip = (on) => { $('langTip').hidden = !on; $('langInfo').setAttribute('aria-expanded', String(on)); };
+$('langInfo').addEventListener('click', () => langTip($('langTip').hidden));
+// "Change" next to an output opens the shelf on a phone and points at the picker.
+function showLanguage() {
+  if (narrow.matches) drawer(true);
+  langTip(true);
+  $('langTip').classList.add('flash');
+  setTimeout(() => $('langTip').classList.remove('flash'), 1200);
+  $('lang').focus();
+}
+
+// Which language an output is in, and what the next one will be written in. undefined: it exists but its language is not kept.
+function langNote(made) {
+  const now = readerLang();
+  const text = made === undefined ? `New ones are written in ${langName(now)}.`
+    : !made ? `Will be written in ${langName(now)}.`
+    : made === now ? `In ${langName(now)}.`
+    : `Written in ${langName(made)}. New ones will be in ${langName(now)}.`;
+  const el = h('p', { class: 'langnote' }, text, h('button', { class: 'link', type: 'button', onclick: showLanguage }, 'Change language'));
+  el.made = made;
+  return el;
+}
+
+// Shown on Home until the reader picks a language once, so they learn the option exists.
+function langAsk() {
+  if (langAsked() || !languages.length) return null;
+  const now = readerLang();
+  return h('div', { class: 'card langask' },
+    h('span', { class: 'k' }, 'Your language'),
+    h('p', null, 'Afterpage can write your takeaways, stories, summaries and quizzes, and read them aloud, in English, Hindi or Telugu. Notes can be in any language.'),
+    h('div', { class: 'row' },
+      languages.map((l) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String(l.code === now), onclick: () => setLanguage(l.code) },
+        NATIVE[l.code] ? `${NATIVE[l.code]} · ${l.name}` : l.name)),
+      h('button', { class: 'link', type: 'button', onclick: () => { markLangAsked(); renderHome(); } }, `Keep ${langName(now)}`)),
+    h('small', { class: 'muted' }, 'You can change it any time under Language on your shelf.'));
+}
+
+/* ---------- start ---------- */
 
 // A key link (/#key=…) keeps the key in the fragment, so it never reaches the server's logs.
 const linkKey = location.hash.startsWith('#key=') ? decodeURIComponent(location.hash.slice(5)) : '';
@@ -1528,7 +1583,10 @@ try {
   }
   currentId = localStorage.getItem('afterpage.book');
   if (!books.some((b) => b.id === currentId)) currentId = books[0].id;
-  $('lang').replaceChildren(...s.languages.map((l) => h('option', { value: l.code, selected: l.code === s.language }, l.name)));
+  languages = s.languages;
+  // A reader who has already moved off the default has found the option.
+  if (s.language !== 'en-IN') markLangAsked();
+  $('lang').replaceChildren(...s.languages.map((l) => h('option', { value: l.code, selected: l.code === s.language }, NATIVE[l.code] ? `${l.name} · ${NATIVE[l.code]}` : l.name)));
   $('lang').dataset.saved = s.language;
   select(currentId);
   // A key link pasted into an open tab only changes the fragment; reloading runs the start-up restore.

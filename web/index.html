@@ -22,8 +22,13 @@
   <button class="addbook" id="addBook" type="button">+ Add a book</button>
   <div class="sidefoot">
     <button class="link" id="aboutBtn" type="button">About you</button>
-    <select class="lang" id="lang" aria-label="Language for takeaways, stories and quizzes"></select>
+    <div class="langpick">
+      <label for="lang">Language</label>
+      <select class="lang" id="lang" aria-describedby="langTip"></select>
+      <button class="info" id="langInfo" type="button" aria-label="What does Language change?" aria-expanded="false" aria-controls="langTip">i</button>
+    </div>
   </div>
+  <p class="langtip" id="langTip" hidden>Afterpage writes your takeaways, stories, summaries and quizzes, and reads them aloud, in this language. Your own notes and questions can be in any language.</p>
 </aside>
 <div class="scrim" id="scrim" hidden></div>
 <main class="main">

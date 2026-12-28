@@ -93,6 +93,11 @@
 <dialog id="snapDlg" class="sheet" aria-label="Snap a page">
   <div class="sheettop"><h2>Snap a page</h2><button class="close" id="snapClose" type="button" aria-label="Close" title="Close">&times;</button></div>
   <div class="panel">
+  <div class="field bookpick">
+    <label for="bookSel">Book</label>
+    <select id="bookSel"></select>
+    <input type="text" id="title" aria-label="Title of the new book" placeholder="Type the book's title" hidden>
+  </div>
   <label class="pick" for="photo">
     <img id="preview" alt="" hidden>
     <span><strong id="pickLabel">Take or choose a photo of the page</strong><br><span class="muted">Mark lines with a pen first and each becomes a card. Or paste an e-book screenshot. Add up to 10 pages at once.</span></span>
@@ -102,19 +107,13 @@
   <div class="batch" id="batch" hidden></div>
   <div class="field">
     <label for="note">Ask about it, or say what struck you</label>
-    <textarea id="note" placeholder="For example: what does she mean here? Ask in any language, or leave empty and Afterpage picks the key idea."></textarea>
-    <div class="row">
-      <button class="btn" id="mic" type="button" hidden>Say it instead</button>
-      <span class="muted" id="live"></span>
+    <div class="notebox">
+      <textarea id="note" placeholder="Type or tap the mic, in any language. Leave empty and Afterpage picks the key idea."></textarea>
+      <button class="btn icon round inmic" id="mic" type="button" aria-label="Say it" title="Say it" hidden></button>
     </div>
+    <span class="muted" id="live"></span>
   </div>
-  <p class="muted forbook" id="forBook"></p>
-  <div class="field" id="titleField">
-    <label for="title">Book</label>
-    <input type="text" id="title" placeholder="Leave empty to detect it from the page" list="titles">
-    <datalist id="titles"></datalist>
-  </div>
-  <div class="row">
+  <div class="row go">
     <button class="btn primary" id="add" type="button">Go</button>
     <button class="btn" id="stopBatch" type="button" hidden>Stop after this page</button>
   </div>

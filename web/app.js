@@ -5,6 +5,7 @@ const UNSORTED = 'Unsorted pages';
 const MAX_RECORDING_MS = 28_000;
 
 let books = [], memories = [], hasKey = false, currentId = null, photo = null, photoFormat = 'physical', deckView = 'list', lastTab = 'home';
+let markEdit = null; // { id, page }: a bookmark page being typed, kept across redraws
 
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -103,7 +104,7 @@ function render() {
   if (!books.length) return;
   renderSide();
   renderBar();
-  $('titles').replaceChildren(...books.filter((b) => !b.example).map((b) => h('option', { value: b.title })));
+  fillBookSel();
   renderHome();
   renderDeck();
   renderStory();
@@ -155,9 +156,43 @@ function renderBar() {
     $('barTitle').replaceChildren(h('h1', null, hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening'));
     return;
   }
-  const where = b.finished ? 'finished' : b.bookmark && markText(b.bookmark) ? 'you are on ' + markText(b.bookmark) : '';
-  $('barTitle').replaceChildren(h('h1', null, b.title),
-    h('div', { class: 'sub' }, b.example && h('span', { class: 'pill' }, 'Example'), [b.author, where].filter(Boolean).join(' · ')));
+  const own = !b.example && b.title !== UNSORTED;
+  const patch = async (body, btn) => {
+    if (btn) btn.disabled = true;
+    try {
+      const saved = (await apiJSON(`/books/${b.id}`, { method: 'PATCH', body })).book;
+      putBook(saved);
+      if (body.bookmark) markEdit = null;
+      render();
+      return saved;
+    } catch (e) { if (btn) btn.disabled = false; alert(e.message); return null; }
+  };
+  const rename = own && h('button', { class: 'link rename', type: 'button', 'aria-label': 'Rename this book', onclick: async () => {
+    const title = prompt('Book title', b.title)?.trim();
+    if (!title || title === b.title) return;
+    const old = b.title, saved = await patch({ title });
+    if (saved && $('title').value === old) setSnapBook(saved.title);
+  } }, 'Rename');
+  const pencil = () => h('span', { class: 'pen', 'aria-hidden': 'true' }, '✎');
+  let mark = null;
+  if (own && !b.finished && markEdit?.id === b.id) {
+    const input = h('input', { type: 'text', inputmode: 'numeric', 'aria-label': 'Page you are on', value: markEdit.page, size: 4, oninput: (e) => { markEdit.page = e.target.value; } });
+    const save = h('button', { class: 'ok', type: 'submit' }, 'Save');
+    mark = h('form', { class: 'chip editing', onsubmit: (e) => { e.preventDefault(); patch({ bookmark: { page: input.value } }, save); } },
+      h('span', null, '🔖 Page'), input, save,
+      h('button', { class: 'x', type: 'button', 'aria-label': 'Cancel', onclick: () => { markEdit = null; renderBar(); } }, '×'));
+    // Redraws while typing rebuild the box, so focus and the caret follow it.
+    queueMicrotask(() => { input.focus(); input.setSelectionRange(input.value.length, input.value.length); });
+  } else if (own && !b.finished) {
+    const at = b.bookmark && markText(b.bookmark);
+    mark = h('button', { class: 'chip', type: 'button', 'aria-label': at ? `Bookmark: ${at}. Change it` : 'Set your bookmark', onclick: () => { markEdit = { id: b.id, page: b.bookmark?.page || '' }; renderBar(); } },
+      '🔖 ' + (at || 'Set bookmark'), pencil());
+  } else if (b.bookmark && !b.finished) mark = h('span', { class: 'chip' }, '🔖 ' + markText(b.bookmark));
+  const finish = own && (b.finished
+    ? h('button', { class: 'chip on', type: 'button', onclick: (e) => patch({ finished: false }, e.currentTarget) }, '✓ Finished · undo')
+    : h('button', { class: 'chip', type: 'button', onclick: (e) => patch({ finished: true }, e.currentTarget) }, '✓ Mark as finished'));
+  $('barTitle').replaceChildren(h('div', { class: 'titlerow' }, h('h1', null, b.title), rename),
+    h('div', { class: 'sub' }, b.example && h('span', { class: 'pill' }, 'Example'), b.author && h('span', null, b.author), mark, finish));
 }
 
 const viewHead = (text) => [h('p', { class: 'muted' }, text)];
@@ -588,15 +623,34 @@ function openSnap(book = lastTab === 'home' ? null : current()) {
   // A draft left in the panel keeps the book it was meant for.
   if (sending || preparing || photo || batch.length || $('note').value.trim()) { $('snapDlg').showModal(); return; }
   const fixed = book && !book.example && book.title !== UNSORTED ? book : null;
-  $('title').value = fixed ? fixed.title : '';
-  const showField = (on) => { $('titleField').hidden = !on; $('forBook').hidden = on; };
-  showField(!fixed);
-  if (fixed) {
-    $('forBook').replaceChildren('Adding to ', h('b', null, fixed.title), ' · ',
-      h('button', { class: 'link', type: 'button', onclick: () => { showField(true); $('title').focus(); } }, 'Change'));
-  }
+  setSnapBook(fixed ? fixed.title : '');
   $('snapDlg').showModal();
 }
+
+// The Book picker in Snap: one of the reader's books, "find it from the page", or a new title typed in. #title holds what is sent.
+const NEW_BOOK = '\u0000new';
+function fillBookSel() {
+  const own = books.filter((b) => !b.example && b.title !== UNSORTED);
+  const keep = $('bookSel').value;
+  $('bookSel').replaceChildren(
+    h('option', { value: '' }, 'Find it from the page'),
+    ...own.map((b) => h('option', { value: b.title }, b.title)),
+    h('option', { value: NEW_BOOK }, 'A new book…'));
+  $('bookSel').value = keep && [...$('bookSel').options].some((o) => o.value === keep) ? keep : $('title').hidden ? $('title').value : NEW_BOOK;
+}
+function setSnapBook(title) {
+  fillBookSel();
+  const known = [...$('bookSel').options].some((o) => o.value === title && o.value !== NEW_BOOK);
+  $('bookSel').value = known ? title : NEW_BOOK;
+  $('title').hidden = known;
+  $('title').value = title;
+}
+$('bookSel').addEventListener('change', () => {
+  const v = $('bookSel').value;
+  $('title').hidden = v !== NEW_BOOK;
+  $('title').value = v === NEW_BOOK ? '' : v;
+  if (v === NEW_BOOK) $('title').focus();
+});
 $('snapClose').addEventListener('click', () => {
   if (sending) { $('snapMsg').textContent = 'Still reading. Wait a moment, or tap Stop after this page.'; return; }
   $('snapDlg').close();
@@ -791,7 +845,7 @@ async function sendBatch() {
   $('note').value = '';
   showPicks(left);
   // Pages left to retry go to the book found on the pages already read.
-  if (left.length && title) $('title').value = title;
+  if (left.length && title) setSnapBook(title);
   if (left.length) $('pickLabel').textContent = `${left.length} page${left.length > 1 ? 's' : ''} not added yet. Tap Go to try again, or tap here to add more.`;
   if (last) select(last.book.id);
   // With pages left over the reader stays on Snap to see why; otherwise the new cards are shown.
@@ -912,6 +966,7 @@ function voiceButton(btn, live, msg, onText) {
   });
 }
 
+$('mic').innerHTML = ICONS.mic;
 voiceButton($('mic'), $('live'), $('snapMsg'), (text) => { if (batch.length) return; $('note').value = ($('note').value.trimEnd() + ' ' + text).trim(); });
 voiceButton($('markMic'), $('markLive'), $('shelfMsg'), async (text) => {
   const b = current();
@@ -1021,21 +1076,6 @@ $('detail').addEventListener('close', () => { player.stop(); if (recorder) { rec
 
 function renderDeck() {
   const b = current();
-  const rename = h('button', { class: 'link', type: 'button', onclick: async () => {
-    const title = prompt('Book title', b.title)?.trim();
-    if (!title || title === b.title) return;
-    try {
-      putBook((await apiJSON(`/books/${b.id}`, { method: 'PATCH', body: { title } })).book);
-      if ($('title').value === b.title) $('title').value = title;
-      render();
-    } catch (e) { alert(e.message); }
-  } }, 'Rename');
-  const finish = h('button', { class: 'link', type: 'button', onclick: async () => {
-    try {
-      putBook((await apiJSON(`/books/${b.id}`, { method: 'PATCH', body: { finished: !b.finished } })).book);
-      render();
-    } catch (e) { alert(e.message); }
-  } }, b.finished ? 'Mark as still reading' : 'Mark as finished');
   const cards = b.cards.map((c) => {
     const rm = h('button', { class: 'link', type: 'button', onclick: async () => {
       if (!rm.dataset.sure) { rm.dataset.sure = '1'; rm.textContent = 'Tap again to remove'; return; }
@@ -1055,11 +1095,9 @@ function renderDeck() {
   });
   const asList = deckView === 'list' || !b.cards.length;
   const view = (v, label) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String((v === 'list') === asList), onclick: () => setDeckView(v) }, label);
-  const own = !b.example && b.title !== UNSORTED;
   $('deckHead').replaceChildren(...[
     h('div', { class: 'row' }, h('span', { class: 'muted' }, cardCount(b.cards.length)),
-      b.cards.length > 0 && h('div', { class: 'switch', role: 'group', 'aria-label': 'How to see your cards' }, view('list', 'List'), view('collage', 'Collage')),
-      own && rename, own && finish),
+      b.cards.length > 0 && h('div', { class: 'switch', role: 'group', 'aria-label': 'How to see your cards' }, view('list', 'List'), view('collage', 'Collage'))),
     b.example && h('p', { class: 'muted', style: 'margin:0' }, 'Example cards, paraphrased from Meditations. Snap a page to start your own deck.'),
   ].filter(Boolean));
   $('deck').hidden = !asList;

@@ -39,6 +39,16 @@ button,input,textarea,select{font:inherit;color:inherit}
 .bar{display:flex;align-items:center;gap:12px}
 .bartitle{flex:1;min-width:0}
 .bartitle h1{font:600 26px/1.15 var(--book);overflow-wrap:anywhere}
+.titlerow{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.titlerow .rename{font-size:14px;margin-left:0}
+.bartitle .sub{flex-wrap:wrap}
+.bartitle .sub .chip{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:4px 11px;color:var(--ink)}
+.bartitle .sub .chip.on{background:var(--tint);border-color:var(--accent);color:var(--accent)}
+.pen{display:inline-block;transform:scaleX(-1);color:var(--muted);font-size:12px}
+.chip.editing{border-color:var(--accent);padding:3px 5px 3px 11px}
+.chip.editing input{width:52px;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font:inherit;background:var(--card);color:var(--ink)}
+.chip.editing .ok{background:var(--solid);color:var(--on-solid);border:0;border-radius:999px;padding:3px 10px;font:inherit;font-size:12px;cursor:pointer}
+.chip.editing .x{background:none;border:0;color:var(--muted);font-size:16px;cursor:pointer;padding:0 4px}
 .bartitle .sub{display:flex;gap:8px;align-items:center;color:var(--muted);font-size:14px;margin-top:2px}
 .menu{display:none;border:0;background:none;padding:6px;margin-left:-6px;cursor:pointer}
 .menu svg{width:24px;height:24px;display:block}
@@ -56,8 +66,12 @@ body[data-tab="home"] .tabs{display:none}
 .chip{flex:none;border:1px solid var(--line);background:var(--card);border-radius:999px;padding:6px 12px;font-size:14px;cursor:pointer;white-space:nowrap}
 .chip[aria-pressed="true"]{background:var(--solid);color:var(--on-solid);border-color:var(--solid)}
 .switch{display:flex;gap:6px}
-.forbook{margin:0}
-.forbook .link{margin-left:0;font-size:14px}
+.notebox{position:relative}
+.notebox textarea{width:100%;padding-right:56px}
+.notebox .inmic{position:absolute;right:8px;bottom:8px;width:38px;height:38px}
+.row.go{justify-content:center}
+.row.go .btn.primary{min-width:160px}
+.bookpick select{font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
 @media (max-width:760px){
   .app{display:block}
   .side{position:fixed;left:0;top:0;bottom:0;width:min(290px,84vw);z-index:30;transform:translateX(-105%);transition:transform .2s ease-out;height:auto}

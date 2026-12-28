@@ -253,6 +253,15 @@ test('renaming to an existing title is refused', async () => {
   assert.equal((await r.req(`/books/${one.id}`, 'PATCH', { title: 'New' })).body.book.title, 'New');
 });
 
+test('the bookmark page can be typed in', async () => {
+  const r = await reader();
+  const id = (await r.addCard()).body.book.id;
+  assert.equal((await r.req(`/books/${id}`, 'PATCH', { bookmark: { page: ' 72 ' } })).body.book.bookmark.page, '72');
+  assert.equal((await r.req(`/books/${id}`, 'PATCH', { bookmark: { page: 'abc' } })).status, 400);
+  const example = (await r.req('/state')).body.books.find((b: any) => b.example);
+  assert.equal((await r.req(`/books/${example.id}`, 'PATCH', { bookmark: { page: '5' } })).status, 400);
+});
+
 test('voice notes are transcribed, unknown formats refused', async () => {
   const r = await reader();
   const send = (type: string) => { const f = new FormData(); f.append('audio', new Blob(['x'], { type }), 'n'); return r.req('/transcribe', 'POST', f); };

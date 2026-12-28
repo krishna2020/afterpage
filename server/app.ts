@@ -345,7 +345,16 @@ export function createApp(store: Store, reader: PageReader, { autoStory = true }
   app.patch('/api/books/:id', async (c) => {
     const user = c.get('user');
     const b = ownBook(c);
-    const { title, finished, reason, position, page } = await json(c);
+    const { title, finished, reason, position, page, bookmark } = await json(c);
+    // The page the reader is on, typed in the book's title bar.
+    if (bookmark !== undefined) {
+      if (b.example) throw fail(400, 'The example book cannot be changed.');
+      const at = typeof bookmark?.page === 'string' || typeof bookmark?.page === 'number' ? String(bookmark.page).replace(/[^\p{N}]/gu, '').slice(0, 5) : '';
+      if (!at) throw fail(400, 'Give a page number.');
+      store.setBookmark(user.id, b.title, { page: at, chapter: '' });
+      store.log(user.id, 'bookmarked', b.id);
+      return c.json({ book: ownBook(c) });
+    }
     // Set while adding a book: why the reader chose it, and how far into it they are.
     if (typeof reason === 'string' || position !== undefined) {
       if (b.example) throw fail(400, 'The example book cannot be changed.');

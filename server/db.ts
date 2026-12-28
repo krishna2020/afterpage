@@ -10,7 +10,7 @@ import { newRecoveryCode, normaliseRecoveryCode } from './recovery.ts';
 export type Story = { title: string; beats: { text: string; cards: string[] }[]; next: string };
 export type Question = { q: string; options: string[]; answer: number; why: string };
 export type Turn = { q: string; a: string; language: Language };
-export type Card = { id: string; page: string; passage: string; takeaway: string; tags: string[]; note: string; thumb: string; ts: number; turns: Turn[] };
+export type Card = { id: string; page: string; passage: string; takeaway: string; tags: string[]; note: string; thumb: string; ts: number; turns: Turn[]; folded: boolean };
 export type Format = 'physical' | 'digital';
 export type Bookmark = { page: string; chapter: string; ts: number };
 // The book on one page, written from its cards: a core line, a short passage whose sentences name the cards they draw on, things to remember and one thing to try.
@@ -23,7 +23,7 @@ export type Book = {
   story: Story | null; storyLanguage: Language | null; quiz: Question[] | null; summary: Summary | null; summaryCurrent: boolean; stats: { right: number; wrong: number };
 };
 export type User = { id: string; language: Language };
-export type EventKind = 'card_added' | 'card_opened' | 'question_asked' | 'answer_played' | 'collage_opened' | 'bookmarked' | 'story_built' | 'story_played' | 'quiz_built' | 'quiz_right' | 'quiz_wrong' | 'summary_built' | 'summary_played' | 'book_added' | 'reason_set' | 'finished_set' | 'recall_right' | 'recall_wrong';
+export type EventKind = 'card_added' | 'card_opened' | 'question_asked' | 'answer_played' | 'collage_opened' | 'bookmarked' | 'story_built' | 'story_played' | 'quiz_built' | 'quiz_right' | 'quiz_wrong' | 'summary_built' | 'summary_played' | 'book_added' | 'reason_set' | 'finished_set' | 'recall_right' | 'recall_wrong' | 'card_folded' | 'card_unfolded';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, language TEXT NOT NULL, ts INTEGER NOT NULL);
@@ -59,6 +59,7 @@ const COLUMNS: [table: string, column: string, type: string][] = [
   ['books', 'summary', 'TEXT'],
   ['books', 'summary_rev', 'INTEGER'],
   ['books', 'reason', "TEXT NOT NULL DEFAULT ''"],
+  ['cards', 'folded', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 export const UNSORTED = 'Unsorted pages';
@@ -113,13 +114,13 @@ export function openStore(file: string) {
   };
 
   const toBook = (b: any): Book => {
-    const cards = db.prepare('SELECT id, page, passage, takeaway, tags, note, thumb, ts, turns FROM cards WHERE book_id = ? ORDER BY ts DESC, rowid DESC').all(b.id) as any[];
+    const cards = db.prepare('SELECT id, page, passage, takeaway, tags, note, thumb, ts, turns, folded FROM cards WHERE book_id = ? ORDER BY ts DESC, rowid DESC').all(b.id) as any[];
     const n = db.prepare("SELECT kind, COUNT(*) AS n FROM events WHERE book_id = ? AND kind IN ('quiz_right','quiz_wrong') GROUP BY kind").all(b.id) as any[];
     const count = (k: string) => n.find((r) => r.kind === k)?.n ?? 0;
     return {
       id: b.id, title: b.title, author: b.author, example: !!b.example,
       format: b.format, finished: !!b.finished, bookmark: b.bookmark && JSON.parse(b.bookmark), reason: b.reason,
-      cards: cards.map((c) => ({ ...c, tags: JSON.parse(c.tags), turns: JSON.parse(c.turns) })),
+      cards: cards.map((c) => ({ ...c, tags: JSON.parse(c.tags), turns: JSON.parse(c.turns), folded: !!c.folded })),
       story: asStory(b.story), storyLanguage: b.story_language, quiz: b.quiz && JSON.parse(b.quiz),
       summary: asSummary(b.summary), summaryCurrent: b.summary_rev === b.rev,
       stats: { right: count('quiz_right'), wrong: count('quiz_wrong') },
@@ -213,7 +214,7 @@ export function openStore(file: string) {
       return book(userId, id)!;
     }),
 
-    addCard: transaction((userId: string, title: string, author: string, c: Omit<Card, 'id' | 'ts'> & { photo: Buffer | null; pageText: string }, format: Format = 'physical') => {
+    addCard: transaction((userId: string, title: string, author: string, c: Omit<Card, 'id' | 'ts' | 'folded'> & { photo: Buffer | null; pageText: string }, format: Format = 'physical') => {
       const bookId = findOrCreate(userId, title, author, format);
       const id = randomUUID();
       insertCard.run(id, bookId, c.page, c.passage, c.takeaway, JSON.stringify(c.tags), c.note, c.thumb, c.photo, Date.now());
@@ -263,6 +264,8 @@ export function openStore(file: string) {
       db.prepare('DELETE FROM cards WHERE id = ? AND book_id = ?').run(cardId, bookId);
       cardsChanged(bookId);
     }),
+    // A dog-ear marks a card to come back to; it is not content, so stories and summaries stay current.
+    foldCard: (cardId: string, folded: boolean) => void db.prepare('UPDATE cards SET folded = ? WHERE id = ?').run(folded ? 1 : 0, cardId),
     photo: (cardId: string) => (db.prepare('SELECT photo FROM cards WHERE id = ?').get(cardId) as { photo: Uint8Array | null } | undefined)?.photo ?? null,
 
     // Both return false when cards changed after `rev` was read, so the result no longer matches them.

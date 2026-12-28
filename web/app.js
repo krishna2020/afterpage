@@ -268,7 +268,10 @@ function recallCard(own) {
   }
   // The day picks where to start, so the same card is not first every time.
   const seed = [...dayKey(Date.now())].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) >>> 0, 7);
-  const { b, c } = left[(seed + done.length) % left.length];
+  // Dog-eared cards come up first: the reader marked them to come back to.
+  const folded = left.filter(({ c }) => c.folded);
+  const from = folded.length ? folded : left;
+  const { b, c } = from[(seed + done.length) % from.length];
   const ago = Math.max(1, Math.round((Date.now() - c.ts) / DAY));
   const more = Math.min(RECALL_PER_DAY - done.length, left.length) - 1;
   const msg = h('p', { class: 'msg', role: 'status' }, recallError?.id === c.id ? recallError.text : '');
@@ -1086,13 +1089,20 @@ function renderDeck() {
         render();
       } catch (e) { rm.disabled = false; rm.textContent = e.message; }
     } }, 'Remove');
-    return h('article', { class: 'card' },
+    const fold = !b.example && h('button', { class: 'link fold', type: 'button', 'aria-pressed': String(c.folded), onclick: async () => {
+      fold.disabled = true;
+      try {
+        putBook((await apiJSON(`/cards/${c.id}/fold`, { method: 'PUT', body: { folded: !c.folded } })).book);
+        render();
+      } catch (e) { fold.disabled = false; fold.textContent = e.message; }
+    } }, c.folded ? 'Folded · undo' : 'Fold this page');
+    return h('article', { class: c.folded ? 'card folded' : 'card' },
       h('button', { class: 'open', type: 'button', 'aria-label': 'Open card: ' + c.takeaway, onclick: () => openCard(c.id) },
         c.passage && h('span', { class: 'passage' }, h('mark', null, c.passage)),
         h('span', { class: 'take' }, c.takeaway)),
       h('div', { class: 'meta' },
         c.thumb && h('img', { src: c.thumb, alt: '' }),
-        c.page && pageLabel(c.page), c.turns.length > 0 && h('span', { class: 'pill' }, c.turns.length === 1 ? '1 question' : c.turns.length + ' questions'), c.tags.map((t) => h('span', { class: 'tag' }, t)), rm));
+        c.page && pageLabel(c.page), c.turns.length > 0 && h('span', { class: 'pill' }, c.turns.length === 1 ? '1 question' : c.turns.length + ' questions'), c.tags.map((t) => h('span', { class: 'tag' }, t)), fold, rm));
   });
   const asList = deckView === 'list' || !b.cards.length;
   // One switch: off shows the list, on shows the collage.

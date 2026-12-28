@@ -336,6 +336,16 @@ export function createApp(store: Store, reader: PageReader, { autoStory = true }
     return c.json({ ok: true });
   });
 
+  app.put('/api/cards/:id/fold', async (c) => {
+    const { cardId, bookId } = ownCard(c);
+    const { folded } = await json(c);
+    if (typeof folded !== 'boolean') throw fail(400, 'Say whether to fold the card.');
+    if (store.book(c.get('user').id, bookId)?.example) throw fail(400, 'The example book cannot be changed.');
+    store.foldCard(cardId, folded);
+    store.log(c.get('user').id, folded ? 'card_folded' : 'card_unfolded', bookId, cardId);
+    return c.json({ book: store.book(c.get('user').id, bookId) });
+  });
+
   app.get('/api/cards/:id/photo', (c) => {
     const photo = store.photo(ownCard(c).cardId);
     if (!photo) throw fail(404, 'This card has no photo.');

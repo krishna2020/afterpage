@@ -1095,10 +1095,15 @@ function renderDeck() {
         c.page && pageLabel(c.page), c.turns.length > 0 && h('span', { class: 'pill' }, c.turns.length === 1 ? '1 question' : c.turns.length + ' questions'), c.tags.map((t) => h('span', { class: 'tag' }, t)), rm));
   });
   const asList = deckView === 'list' || !b.cards.length;
-  const view = (v, label) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String((v === 'list') === asList), onclick: () => setDeckView(v) }, label);
+  // One switch: off shows the list, on shows the collage.
+  const toggle = h('button', { class: 'toggle', type: 'button', role: 'switch', 'aria-checked': String(!asList), 'aria-label': 'Show as collage', onclick: () => {
+    setDeckView(asList ? 'collage' : 'list');
+    // The header is rebuilt, so focus follows to the new switch.
+    $('deckHead').querySelector('.toggle')?.focus();
+  } }, h('span', { class: 'knob' }));
   $('deckHead').replaceChildren(...[
-    h('div', { class: 'row' }, h('span', { class: 'muted' }, cardCount(b.cards.length)),
-      b.cards.length > 0 && h('div', { class: 'switch', role: 'group', 'aria-label': 'How to see your cards' }, view('list', 'List'), view('collage', 'Collage'))),
+    h('div', { class: 'row deckbar' }, h('span', { class: 'muted' }, cardCount(b.cards.length)),
+      b.cards.length > 0 && h('div', { class: 'views' }, h('span', { class: asList ? 'on' : '', 'aria-hidden': 'true' }, 'List'), toggle, h('span', { class: asList ? '' : 'on', 'aria-hidden': 'true' }, 'Collage'))),
     b.example && h('p', { class: 'muted', style: 'margin:0' }, 'Example cards, paraphrased from Meditations. Snap a page to start your own deck.'),
   ].filter(Boolean));
   $('deck').hidden = !asList;

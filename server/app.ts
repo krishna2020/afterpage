@@ -327,6 +327,15 @@ export function createApp(store: Store, reader: PageReader, { autoStory = true }
     return c.json({ ok: true });
   });
 
+  // "Remember this?" on Home: whether the reader recalled the card's takeaway before revealing it.
+  app.post('/api/cards/:id/recall', async (c) => {
+    const { cardId, bookId } = ownCard(c);
+    const { remembered } = await json(c);
+    if (typeof remembered !== 'boolean') throw fail(400, 'Say whether you remembered it.');
+    store.log(c.get('user').id, remembered ? 'recall_right' : 'recall_wrong', bookId, cardId);
+    return c.json({ ok: true });
+  });
+
   app.get('/api/cards/:id/photo', (c) => {
     const photo = store.photo(ownCard(c).cardId);
     if (!photo) throw fail(404, 'This card has no photo.');

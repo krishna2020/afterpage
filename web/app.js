@@ -1,10 +1,10 @@
 const $ = (id) => document.getElementById(id);
-const TABS = ['shelf', 'snap', 'deck', 'story', 'quiz'];
+const TABS = ['home', 'deck', 'story', 'summary', 'quiz'];
 const UNSORTED = 'Unsorted pages';
 // Speech to text accepts clips up to 30 seconds.
 const MAX_RECORDING_MS = 28_000;
 
-let books = [], memories = [], hasKey = false, currentId = null, photo = null, photoFormat = 'physical', view = 'story';
+let books = [], memories = [], hasKey = false, currentId = null, photo = null, photoFormat = 'physical', deckView = 'list', lastTab = 'home';
 
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -44,7 +44,6 @@ function putBook(book) {
 
 function select(id) {
   currentId = id;
-  $('title').value = current().example || current().title === UNSORTED ? '' : current().title;
   localStorage.setItem('afterpage.book', id);
 }
 
@@ -79,50 +78,288 @@ async function busy(btn, label, msg, fn) {
   }
 }
 
-/* ---------- routing and book chips ---------- */
+/* ---------- routing, sidebar and top bar ---------- */
 function route() {
-  const tab = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'shelf';
+  let hash = location.hash.slice(1);
+  // Snap is a panel over the current view, so an old #snap link opens it there.
+  const snapNow = hash === 'snap';
+  if (snapNow) { hash = lastTab; history.replaceState(null, '', '#' + hash); }
+  const tab = TABS.includes(hash) ? hash : 'home';
+  lastTab = tab;
+  document.body.dataset.tab = tab;
   for (const t of TABS) $('v-' + t).hidden = t !== tab;
   document.querySelectorAll('.tabs a').forEach((a) => {
     if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   });
   player.stop();
-  $('books').hidden = tab === 'shelf';
+  closeDrawer();
   render();
-  if (tab === 'story') ensureStory();
+  if (wantsStory()) ensureStory();
+  if (snapNow) openSnap();
 }
 
 function render() {
   if (!books.length) return;
-  $('books').replaceChildren(...books.map((b) =>
-    h('button', { class: 'chip', type: 'button', 'aria-pressed': String(b === current()), onclick: () => { player.stop(); select(b.id); render(); if (location.hash === '#story') ensureStory(); } }, `${b.title} (${b.cards.length})`)));
+  renderSide();
+  renderBar();
   $('titles').replaceChildren(...books.filter((b) => !b.example).map((b) => h('option', { value: b.title })));
-  renderShelf();
+  renderHome();
   renderDeck();
   renderStory();
+  renderSummaryView();
   renderQuiz();
 }
 
-const bookHead = (b, extra) => [
-  h('h2', null, b.title),
-  h('div', { class: 'row muted' }, b.author && h('span', null, b.author), b.example && h('span', { class: 'pill' }, 'Example'), extra && h('span', null, extra)),
-];
+const cardCount = (n) => `${n} ${n === 1 ? 'card' : 'cards'}`;
+// Sidebar groups, in the order they are listed.
+const GROUPS = [['reading', 'Reading now'], ['finished', 'Finished'], ['new', 'Not started'], ['unsorted', 'To sort'], ['example', 'Example']];
+const groupOf = (b) => (b.example ? 'example' : b.title === UNSORTED ? 'unsorted' : b.finished ? 'finished' : b.cards.length || b.bookmark ? 'reading' : 'new');
+const statusOf = (b) => {
+  const g = groupOf(b);
+  if (g === 'new') return b.author || 'No cards yet';
+  if (g === 'reading') return [b.bookmark && markText(b.bookmark), cardCount(b.cards.length)].filter(Boolean).join(' · ');
+  return cardCount(b.cards.length);
+};
 
-/* ---------- shelf ---------- */
-const COVERS = ['#0f5f63', '#7a3e2b', '#3b4a7a', '#6b2f52', '#2f6242', '#6a5518'];
+// Opens a book from the shelf: from Home it lands on its cards, elsewhere it keeps the view the reader is on.
+function openBook(b) {
+  player.stop();
+  select(b.id);
+  closeDrawer();
+  if (lastTab === 'home') { location.hash = '#deck'; return; }
+  render();
+  if (wantsStory()) ensureStory();
+}
+
+// The Story tab and the collage both play the story, so either one fetches it.
+const wantsStory = () => lastTab === 'story' || (lastTab === 'deck' && deckView === 'collage');
+
+function renderSide() {
+  const home = lastTab === 'home';
+  if (home) $('homeLink').setAttribute('aria-current', 'page');
+  else $('homeLink').removeAttribute('aria-current');
+  const row = (b) => h('button', { class: 'brow', type: 'button', 'aria-current': !home && b === current() ? 'true' : false, onclick: () => openBook(b) },
+    h('span', { class: 'cv', style: 'background:' + coverOf(b.title) }),
+    h('span', { class: 'bt' }, h('b', null, b.title), h('small', null, statusOf(b))));
+  $('books').replaceChildren(...GROUPS.flatMap(([g, label]) => {
+    const list = books.filter((b) => groupOf(b) === g);
+    return list.length ? [h('div', { class: 'sidehead' }, g === 'example' ? label : `${label} · ${list.length}`), ...list.map(row)] : [];
+  }));
+}
+
+function renderBar() {
+  const b = current();
+  if (lastTab === 'home') {
+    const hr = new Date().getHours();
+    $('barTitle').replaceChildren(h('h1', null, hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening'));
+    return;
+  }
+  const where = b.finished ? 'finished' : b.bookmark && markText(b.bookmark) ? 'you are on ' + markText(b.bookmark) : '';
+  $('barTitle').replaceChildren(h('h1', null, b.title),
+    h('div', { class: 'sub' }, b.example && h('span', { class: 'pill' }, 'Example'), [b.author, where].filter(Boolean).join(' · ')));
+}
+
+const viewHead = (text) => [h('p', { class: 'muted' }, text)];
+
+// On a phone the closed shelf is off screen, so it is also kept out of the keyboard and screen reader order.
+const narrow = matchMedia('(max-width: 760px)');
+const drawer = (on) => {
+  $('side').inert = narrow.matches && !on;
+  document.body.classList.toggle('drawer', on);
+  $('scrim').hidden = !on;
+  $('menuBtn').setAttribute('aria-expanded', String(on));
+};
+const closeDrawer = () => drawer(false);
+// Home links keep the same hash when Home is open, so no route() runs to close the drawer.
+for (const a of document.querySelectorAll('#side a[href="#home"]')) a.addEventListener('click', closeDrawer);
+$('menuBtn').addEventListener('click', () => drawer(!document.body.classList.contains('drawer')));
+$('scrim').addEventListener('click', closeDrawer);
+narrow.addEventListener('change', closeDrawer);
+addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+$('snapBtn').addEventListener('click', () => openSnap());
+$('snapFab').addEventListener('click', () => openSnap());
+
+/* ---------- home ---------- */
+const DAY = 86_400_000;
+const dayKey = (t) => new Date(t).toDateString();
+const RECALL_AGE = 3 * DAY; // a card comes back for recall once it is a few days old
+const RECALL_PER_DAY = 5;
+const kicker = (text) => h('span', { class: 'k' }, text);
+const quizLine = (b) => { const n = b.stats.right + b.stats.wrong; return n ? `quiz ${b.stats.right} of ${n} right` : ''; };
+
+// Cards answered in "Remember this?" today, so each comes up at most once a day.
+function recalledToday() {
+  try {
+    const r = JSON.parse(localStorage.getItem('afterpage.recalled') || '{}');
+    return r.day === dayKey(Date.now()) && Array.isArray(r.ids) ? r.ids : [];
+  } catch { return []; }
+}
+function markRecalled(id) {
+  try { localStorage.setItem('afterpage.recalled', JSON.stringify({ day: dayKey(Date.now()), ids: [...new Set([...recalledToday(), id])] })); } catch {}
+}
+let recallBusy = false; // one recall answer in flight at a time
+let recallError = null; // { id, text }: a failed save, kept across Home redraws
+let recallOpen = null; // id of the recall card whose takeaway is revealed
+let quick = null; // { bookId, qi, key, answer, error }: kept across redraws so the question does not change under the reader
+
+function homeStats(own) {
+  const cards = own.flatMap((b) => b.cards);
+  const week = cards.filter((c) => Date.now() - c.ts < 7 * DAY).length;
+  const days = new Set(cards.map((c) => dayKey(c.ts)));
+  // A run still counts today until the reader has had the whole day to add a card.
+  const d = new Date();
+  if (!days.has(d.toDateString())) d.setDate(d.getDate() - 1);
+  let run = 0;
+  while (days.has(d.toDateString())) { run++; d.setDate(d.getDate() - 1); }
+  const reading = own.filter((b) => groupOf(b) === 'reading').length, finished = own.filter((b) => b.finished).length;
+  const right = own.reduce((n, b) => n + b.stats.right, 0), answered = own.reduce((n, b) => n + b.stats.right + b.stats.wrong, 0);
+  const tile = (big, small) => h('div', { class: 'stat' }, h('b', null, big), h('small', null, small));
+  return h('div', { class: 'stats' },
+    tile(String(week), week === 1 ? 'card this week' : 'cards this week'),
+    tile(run === 1 ? '1 day' : `${run} days`, 'in a row with a card'),
+    tile(`${reading} · ${finished}`, 'reading · finished'),
+    tile(answered ? `${Math.round((right / answered) * 100)}%` : '–', answered ? 'quiz answers right' : 'no quiz answers yet'));
+}
+
+function recallCard(own) {
+  const pool = own.flatMap((b) => b.cards.map((c) => ({ b, c }))).filter(({ c }) => Date.now() - c.ts >= RECALL_AGE);
+  if (!pool.length) return null;
+  // Only this shelf's cards count, so restoring another shelf starts its own day.
+  const done = recalledToday().filter((id) => pool.some(({ c }) => c.id === id));
+  const left = pool.filter(({ c }) => !done.includes(c.id));
+  if (!left.length || done.length >= RECALL_PER_DAY) {
+    return h('div', { class: 'card' }, kicker('Remember this?'), h('p', { class: 'muted', style: 'margin:0' }, 'That is today’s recall done. More tomorrow.'));
+  }
+  // The day picks where to start, so the same card is not first every time.
+  const seed = [...dayKey(Date.now())].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) >>> 0, 7);
+  const { b, c } = left[(seed + done.length) % left.length];
+  const ago = Math.max(1, Math.round((Date.now() - c.ts) / DAY));
+  const more = Math.min(RECALL_PER_DAY - done.length, left.length) - 1;
+  const msg = h('p', { class: 'msg', role: 'status' }, recallError?.id === c.id ? recallError.text : '');
+  const answer = async (remembered) => {
+    if (recallBusy) return;
+    recallBusy = true;
+    recallError = null;
+    try {
+      await api(`/cards/${c.id}/recall`, { method: 'POST', body: { remembered } });
+    } catch (e) {
+      recallError = { id: c.id, text: e.message + ' Tap again to retry.' };
+      if (lastTab === 'home') renderHome();
+      return;
+    } finally { recallBusy = false; }
+    markRecalled(c.id);
+    recallOpen = null;
+    renderHome();
+  };
+  const cue = c.passage ? h('p', { class: 'passage' }, c.passage)
+    : c.turns[0] ? h('p', { class: 'cue' }, 'You asked: ' + c.turns[0].q)
+    : c.note ? h('p', { class: 'cue' }, 'Your note: ' + c.note)
+    : h('p', { class: 'cue' }, `A card from ${c.page ? pageLabel(c.page) : b.title}`);
+  return h('div', { class: 'card' },
+    kicker('Remember this?'),
+    h('span', { class: 'muted' }, [b.title, c.page && pageLabel(c.page), `saved ${ago} ${ago === 1 ? 'day' : 'days'} ago`].filter(Boolean).join(' · ')),
+    cue,
+    recallOpen === c.id
+      ? h('p', { class: 'take reveal' }, c.takeaway)
+      : h('button', { class: 'hidden-take', type: 'button', onclick: () => { recallOpen = c.id; renderHome(); } }, 'What was your takeaway? Tap to see it.'),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn', type: 'button', onclick: () => answer(true) }, 'I remembered'),
+      h('button', { class: 'btn', type: 'button', onclick: () => answer(false) }, 'I forgot'),
+      more > 0 && h('span', { class: 'muted' }, `${more} more today`)),
+    msg);
+}
+
+// One question from a book's quiz, from the book answered least so far.
+function quickQuestion(own) {
+  const pool = own.filter((b) => b.quiz?.length);
+  if (!pool.length) return null;
+  // A new quiz replaces or reshuffles questions, so the saved pick only holds while its question and options are unchanged.
+  const keyOf = (q) => q && JSON.stringify([q.q, q.options, q.answer]);
+  const valid = quick && pool.some((b) => b.id === quick.bookId && keyOf(b.quiz[quick.qi]) === quick.key);
+  if (!valid) {
+    const fewest = Math.min(...pool.map((b) => b.stats.right + b.stats.wrong));
+    const pick = pool.filter((b) => b.stats.right + b.stats.wrong === fewest);
+    const b = pick[Math.floor(Math.random() * pick.length)];
+    const qi = Math.floor(Math.random() * b.quiz.length);
+    quick = { bookId: b.id, qi, key: keyOf(b.quiz[qi]), answer: null, error: '' };
+  }
+  const b = books.find((x) => x.id === quick.bookId), q = b.quiz[quick.qi], picked = quick.answer;
+  const msg = h('p', { class: 'msg', role: 'status' }, quick.error);
+  const opts = q.options.map((o, oi) => h('button', {
+    class: 'opt' + (picked == null ? '' : oi === q.answer ? ' right' : oi === picked ? ' wrong' : ''), type: 'button',
+    onclick: async () => {
+      if (quick.answer != null) return;
+      const mine = quick;
+      Object.assign(mine, { answer: oi, error: '' });
+      renderHome();
+      try {
+        b.stats = (await apiJSON(`/books/${b.id}/quiz/answer`, { method: 'POST', body: { question: q.q, option: o } })).stats;
+        // Other views pick up the stats when next opened; redrawing them here would reset a quiz in progress.
+        if (lastTab === 'home') renderHome();
+      } catch (e) {
+        // The answer was not recorded, so the question opens again for another try.
+        Object.assign(mine, { answer: null, error: e.message });
+        if (quick === mine) renderHome();
+      }
+    },
+  }, o));
+  const full = h('button', { class: 'link', type: 'button', onclick: () => { select(b.id); location.hash = '#quiz'; } }, 'Take the full quiz');
+  const another = h('button', { class: 'link', type: 'button', onclick: () => { quick = null; renderHome(); } }, 'Another question');
+  return h('div', { class: 'card quick' },
+    kicker('One quick question'),
+    h('span', { class: 'muted' }, 'From ' + b.title),
+    h('b', { class: 'qq' }, q.q),
+    opts,
+    picked != null && h('p', { class: 'why' }, (picked === q.answer ? 'Correct. ' : 'Not this time. ') + q.why),
+    h('div', { class: 'row muted' }, picked == null ? 'Counts toward the book’s quiz ·' : another, full),
+    msg);
+}
+
+function lastWeeks(own) {
+  const per = new Map();
+  for (const c of own.flatMap((b) => b.cards)) per.set(dayKey(c.ts), (per.get(dayKey(c.ts)) || 0) + 1);
+  const days = [...Array(28).keys()].map((i) => { const d = new Date(); d.setDate(d.getDate() - (27 - i)); return d; });
+  const active = days.filter((d) => per.has(d.toDateString())).length;
+  return h('div', { class: 'card weeks' },
+    h('div', null, kicker('Last 4 weeks'), h('p', { class: 'muted', style: 'margin:4px 0 0' }, 'A filled square is a day you saved a card. Darker means three or more.')),
+    h('div', { class: 'cal', role: 'img', 'aria-label': `${active} of the last 28 days had a new card` }, days.map((d, i) => {
+      const n = per.get(d.toDateString()) || 0;
+      return h('i', { class: [n >= 3 ? 'on' : n ? 'some' : '', i === 27 ? 'today' : ''].join(' ').trim() || false,
+        title: `${d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}: ${n} ${n === 1 ? 'card' : 'cards'}` });
+    })));
+}
+
+function renderHome() {
+  const own = books.filter((b) => !b.example && b.title !== UNSORTED);
+  const cur = own.includes(current()) ? current() : own.find((b) => groupOf(b) === 'reading') || own[0];
+  const hero = cur
+    ? h('div', { class: 'card hero' },
+      h('span', { class: 'cover', style: 'background:' + coverOf(cur.title) }),
+      h('div', { class: 'grow' }, h('small', { class: 'muted' }, 'Continue reading'), h('h2', null, cur.title),
+        h('small', { class: 'muted' }, [cur.finished ? 'Finished' : cur.bookmark && markText(cur.bookmark), cardCount(cur.cards.length), quizLine(cur)].filter(Boolean).join(' · '))),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn', type: 'button', onclick: () => openBook(cur) }, 'Open'),
+        h('button', { class: 'btn primary', type: 'button', onclick: () => { select(cur.id); openSnap(cur); } }, 'Snap a page')))
+    : h('div', { class: 'card hero' },
+      h('div', { class: 'grow' }, h('h2', null, 'Start with a book you are reading'),
+        h('small', { class: 'muted' }, 'Add it, then snap pages or say what strikes you. Afterpage turns them into cards, a story, a summary and a quiz.')),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: () => $('addBook').click() }, 'Add a book')));
+  // A reader with no cards yet sees only the way in; the rest needs cards to work from.
+  const started = own.some((b) => b.cards.length);
+  const practice = started ? [recallCard(own), quickQuestion(own)].filter(Boolean) : [];
+  $('home').replaceChildren(...[
+    started && homeStats(own),
+    hero,
+    practice.length > 0 && h('div', { class: 'two' }, practice),
+    started && lastWeeks(own),
+  ].filter(Boolean));
+}
+
+/* ---------- covers and bookmarks ---------- */
+const COVERS = ['#a4532e', '#4f6b4a', '#b0843a', '#5a4a3a', '#3f5a6b', '#7a4a5e'];
 const coverOf = (t) => COVERS[[...t].reduce((n, c) => (n * 31 + c.codePointAt(0)) >>> 0, 7) % COVERS.length];
 const markText = (m) => [m.chapter && (/^\d+$/.test(m.chapter) ? 'ch. ' + m.chapter : m.chapter), m.page && 'p. ' + m.page].filter(Boolean).join(', ');
-
-function renderShelf() {
-  $('shelf').replaceChildren(...books.map((b) => h('button', {
-    class: 'book', type: 'button', style: 'background:' + coverOf(b.title), 'aria-pressed': String(b === current()),
-    onclick: () => { select(b.id); location.hash = b.cards.length ? '#deck' : '#snap'; },
-  },
-  b.bookmark && h('span', { class: 'ribbon' }),
-  h('b', null, b.title), h('small', null, b.author),
-  h('small', { class: 'foot' }, [b.example ? 'Example' : b.format === 'digital' ? '▢ Digital' : '▤ Printed', b.bookmark && markText(b.bookmark), b.finished && 'Finished'].filter(Boolean).join(' · ')))));
-}
 
 /* ---------- add a book ---------- */
 // One question per screen. The book is saved when the reader confirms it, so every later step can be skipped.
@@ -133,6 +370,7 @@ const flow = {};
 const stopRecording = () => { if (recorder) { recorder.discard = true; recorder.rec.stop(); } };
 
 $('addBook').addEventListener('click', () => {
+  closeDrawer();
   player.prime(); // inside the tap, so iOS lets each question be read aloud
   Object.assign(flow, { step: 'title', back: [], said: '', match: null, format: 'physical', book: null, position: '', page: '', chip: '', why: '', recap: '', made: [] });
   $('addFlow').showModal();
@@ -308,9 +546,9 @@ const STEPS = {
     const b = books.find((x) => x.id === flow.book.id) || flow.book;
     const made = flow.made.map((id) => b.cards.find((c) => c.id === id)).filter(Boolean);
     const where = b.finished ? 'Finished' : b.bookmark && markText(b.bookmark) ? 'Bookmarked at ' + markText(b.bookmark) : flow.position === 'starting' ? 'Just starting' : '';
-    const close = (hash) => { $('addFlow').close(); select(b.id); if (hash) location.hash = hash; };
+    const close = (hash) => { $('addFlow').close(); select(b.id); location.hash = hash; };
     const line = [where, made.length && `${made.length} ${made.length === 1 ? 'card' : 'cards'} from your recap`].filter(Boolean).join(' · ');
-    const snap = (cls) => h('button', { class: cls, type: 'button', onclick: () => close('#snap') }, 'Snap a page');
+    const snap = (cls) => h('button', { class: cls, type: 'button', onclick: () => { close('#deck'); openSnap(b); } }, 'Snap a page');
     const ready = b.cards.length >= 2;
     return [
       h('h2', { class: 'fq', tabindex: -1 }, `${b.title} is on your shelf`),
@@ -318,29 +556,54 @@ const STEPS = {
       ...made.map((c) => h('div', { class: 'card' }, h('small', { class: 'muted' }, 'From your recap'), h('p', { class: 'take' }, c.takeaway))),
       ready
         ? h('p', { class: 'muted', style: 'margin:0' }, b.reason ? 'Your summary is written with why you chose this book in mind.' : 'Your summary pulls these cards together.')
-        : h('p', { class: 'tip' }, 'Snap pages or say what strikes you as you read. Once you have two cards, your summary is ready under Story.'),
+        : h('p', { class: 'tip' }, 'Snap pages or say what strikes you as you read. Once you have two cards, your summary is ready under Summary.'),
       ready
         ? foot(snap('link'), h('button', { class: 'btn primary', type: 'button', onclick: () => openSummary(b) }, 'See my summary'))
-        : foot(h('button', { class: 'link', type: 'button', onclick: () => close('') }, 'Go to shelf'), snap('btn primary')),
+        : foot(h('button', { class: 'link', type: 'button', onclick: () => close('#home') }, 'Go to Home'), snap('btn primary')),
     ];
   },
 };
 
-// Lands on Story > Summary for a book and writes the summary if it has none yet.
+// Lands on Summary for a book and writes the summary if it has none yet.
 async function openSummary(b) {
   $('addFlow').close();
   select(b.id);
-  view = 'summary';
-  if (location.hash === '#story') route();
+  if (location.hash === '#summary') route();
   else {
     const shown = new Promise((ok) => addEventListener('hashchange', ok, { once: true }));
-    location.hash = '#story';
+    location.hash = '#summary';
     await shown;
   }
   if (current().id === b.id && !current().summary) $('writeSummary')?.click();
 }
 
 /* ---------- snap ---------- */
+// Snap opens over the view the reader is on. Inside a book the book is already picked; from Home, or for the example and unsorted pages, the reader names it or leaves it to the page.
+function openSnap(book = lastTab === 'home' ? null : current()) {
+  if ($('snapDlg').open) return;
+  player.stop();
+  closeDrawer();
+  // A recording started outside Snap would be stuck behind the panel, so it ends here and its words are used as usual.
+  if (recorder && recorder.btn !== $('mic')) recorder.rec.stop();
+  // A draft left in the panel keeps the book it was meant for.
+  if (sending || preparing || photo || batch.length || $('note').value.trim()) { $('snapDlg').showModal(); return; }
+  const fixed = book && !book.example && book.title !== UNSORTED ? book : null;
+  $('title').value = fixed ? fixed.title : '';
+  const showField = (on) => { $('titleField').hidden = !on; $('forBook').hidden = on; };
+  showField(!fixed);
+  if (fixed) {
+    $('forBook').replaceChildren('Adding to ', h('b', null, fixed.title), ' · ',
+      h('button', { class: 'link', type: 'button', onclick: () => { showField(true); $('title').focus(); } }, 'Change'));
+  }
+  $('snapDlg').showModal();
+}
+$('snapClose').addEventListener('click', () => {
+  if (sending) { $('snapMsg').textContent = 'Still reading. Wait a moment, or tap Stop after this page.'; return; }
+  $('snapDlg').close();
+});
+$('snapDlg').addEventListener('cancel', (e) => { if (sending) e.preventDefault(); });
+$('snapDlg').addEventListener('close', () => { if (recorder?.btn === $('mic')) { recorder.discard = true; recorder.rec.stop(); } });
+
 // Shrinks the photo before upload; browsers also apply its rotation here.
 async function shrink(file) {
   const bmp = await createImageBitmap(file);
@@ -414,7 +677,11 @@ function setPhoto(blob) {
 
 // New photos join the ones already picked; picks are handled in order, shrunk one at a time so a phone never holds them all decoded.
 let pickQueue = Promise.resolve();
-const usePhotos = (files, format) => (pickQueue = pickQueue.then(() => addPhotos(files, format)));
+let preparing = 0; // photo picks not yet shrunk; they belong to the open draft
+const usePhotos = (files, format) => {
+  preparing++;
+  return (pickQueue = pickQueue.then(() => addPhotos(files, format)).finally(() => preparing--));
+};
 async function addPhotos(files, format) {
   const images = files.filter((f) => f.type.startsWith('image/') || !f.type);
   const fit = images.filter((f) => f.size <= MAX_FILE_BYTES);
@@ -451,9 +718,9 @@ $('photo').addEventListener('change', (e) => {
 
 addEventListener('paste', (e) => {
   const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
-  if (!files.length || sending || document.querySelector('dialog[open]')) return;
+  if (!files.length || sending || [...document.querySelectorAll('dialog[open]')].some((d) => d.id !== 'snapDlg')) return;
   e.preventDefault();
-  location.hash = '#snap';
+  openSnap();
   usePhotos(files, 'digital');
 });
 
@@ -523,12 +790,16 @@ async function sendBatch() {
   // A batch sends no note, so whatever was typed before it must not ride along with a retry or the next snap.
   $('note').value = '';
   showPicks(left);
+  // Pages left to retry go to the book found on the pages already read.
+  if (left.length && title) $('title').value = title;
   if (left.length) $('pickLabel').textContent = `${left.length} page${left.length > 1 ? 's' : ''} not added yet. Tap Go to try again, or tap here to add more.`;
   if (last) select(last.book.id);
   // With pages left over the reader stays on Snap to see why; otherwise the new cards are shown.
   if (left.length || !last) { $('snapMsg').textContent = parts.join(' '); render(); return; }
+  $('snapDlg').close();
   location.hash = '#deck';
   render();
+  if (wantsStory()) ensureStory();
 }
 
 $('add').addEventListener('click', () => {
@@ -544,9 +815,11 @@ $('add').addEventListener('click', () => {
     select(r.book.id);
     setPhoto(null);
     $('note').value = '';
+    $('snapDlg').close();
     if (r.kind === 'bookmark') {
       $('snapMsg').textContent = '';
-      location.hash = '#shelf';
+      location.hash = '#home';
+      render();
       $('shelfMsg').textContent = `Bookmarked ${r.book.title}: ${markText(r.book.bookmark)}.`;
       return;
     }
@@ -555,6 +828,8 @@ $('add').addEventListener('click', () => {
     location.hash = '#deck';
     render();
     await shown;
+    // A new card replaces the story, so the collage fetches the new one.
+    if (wantsStory()) ensureStory();
     if (r.kind === 'answer' || r.book.title === UNSORTED) openCard(r.cardId, r.kind === 'answer');
   });
 });
@@ -778,11 +1053,43 @@ function renderDeck() {
         c.thumb && h('img', { src: c.thumb, alt: '' }),
         c.page && pageLabel(c.page), c.turns.length > 0 && h('span', { class: 'pill' }, c.turns.length === 1 ? '1 question' : c.turns.length + ' questions'), c.tags.map((t) => h('span', { class: 'tag' }, t)), rm));
   });
-  $('deck').replaceChildren(
-    h('div', { class: 'head' }, bookHead(b, `${b.cards.length} ${b.cards.length === 1 ? 'card' : 'cards'}`), !b.example && b.title !== UNSORTED && h('div', { class: 'row' }, rename, finish)),
-    ...(b.example ? [h('p', { class: 'muted', style: 'margin:0' }, 'Example cards, paraphrased from Meditations. Snap a page to start your own deck.')] : []),
-    ...(b.cards.length ? cards : [h('p', { class: 'muted' }, 'No cards yet. Snap a page to add the first one.')]),
-  );
+  const asList = deckView === 'list' || !b.cards.length;
+  const view = (v, label) => h('button', { class: 'chip', type: 'button', 'aria-pressed': String((v === 'list') === asList), onclick: () => setDeckView(v) }, label);
+  const own = !b.example && b.title !== UNSORTED;
+  $('deckHead').replaceChildren(...[
+    h('div', { class: 'row' }, h('span', { class: 'muted' }, cardCount(b.cards.length)),
+      b.cards.length > 0 && h('div', { class: 'switch', role: 'group', 'aria-label': 'How to see your cards' }, view('list', 'List'), view('collage', 'Collage')),
+      own && rename, own && finish),
+    b.example && h('p', { class: 'muted', style: 'margin:0' }, 'Example cards, paraphrased from Meditations. Snap a page to start your own deck.'),
+  ].filter(Boolean));
+  $('deck').hidden = !asList;
+  $('collage').hidden = asList;
+  $('deck').replaceChildren(...(b.cards.length ? cards : [h('p', { class: 'muted' }, 'No cards yet. Snap a page to add the first one.')]));
+  renderCollage(b);
+  // In the collage, the story plays over the cards it draws on.
+  const ctl = [];
+  if (!asList && b.story) {
+    const n = b.story.beats.length + (b.story.next ? 1 : 0);
+    const play = h('button', { class: 'btn primary', type: 'button', onclick: () => {
+      if (player.owner === play) return player.stop();
+      return player.start(play, [...Array(n).keys()].map((i) => `/books/${b.id}/story/${i}/audio`), $('deckMsg'), (i) => {
+        const id = b.story.beats[i]?.cards[0];
+        if (id) $('collage').querySelector(`[data-card="${id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    } }, 'Play the story');
+    ctl.push(play);
+  }
+  $('collageCtl').replaceChildren(...ctl);
+}
+
+function setDeckView(v) {
+  deckView = v;
+  player.stop();
+  renderDeck();
+  if (v === 'collage') {
+    api(`/books/${current().id}/collage`, { method: 'POST' }).catch(() => {});
+    ensureStory();
+  }
 }
 
 /* ---------- story ---------- */
@@ -848,28 +1155,28 @@ const player = (() => {
 })();
 
 // The server writes stories as cards come in; this fetches the latest, or waits for it.
+const storyLoading = new Set(); // books whose story is being fetched, so one request runs at a time
+const storyAgain = new Set(); // books whose cards changed while their story was being fetched
 async function ensureStory() {
   const b = current();
-  if (view === 'summary' || b.story || b.cards.length < 2 || b.example) return;
-  $('storyMsg').textContent = 'Writing your story…';
+  if (b.story || b.cards.length < 2 || b.example) return;
+  if (storyLoading.has(b.id)) { storyAgain.add(b.id); return; }
+  storyLoading.add(b.id);
+  // Progress shows where the reader is: the Story tab, or the collage under Cards.
+  const msg = lastTab === 'deck' ? $('deckMsg') : $('storyMsg');
+  msg.textContent = 'Writing your story…';
   try {
     putBook((await apiJSON(`/books/${b.id}/story`, { method: 'POST', body: { ifMissing: true } })).book);
+    msg.textContent = '';
     if (current().id === b.id) render();
   } catch (e) {
-    if (current().id === b.id) $('storyMsg').textContent = e.message;
+    if (current().id === b.id) msg.textContent = e.message;
+  } finally {
+    storyLoading.delete(b.id);
+    // The request may have answered for older cards; ask again for the current ones.
+    if (storyAgain.delete(b.id) && current().id === b.id && wantsStory()) ensureStory();
   }
 }
-
-function setView(v) {
-  view = v;
-  player.stop();
-  renderStory();
-  if (v !== 'summary') ensureStory();
-  if (v === 'collage') api(`/books/${current().id}/collage`, { method: 'POST' }).catch(() => {});
-}
-$('asStory').addEventListener('click', () => setView('story'));
-$('asCollage').addEventListener('click', () => setView('collage'));
-$('asSummary').addEventListener('click', () => setView('summary'));
 
 function renderCollage(b) {
   const tile = (c, cls, ...kids) => h('button', { class: 'tile ' + cls, type: 'button', 'data-card': c.id, onclick: () => openCard(c.id) }, kids);
@@ -902,13 +1209,13 @@ const footnotes = (b) => h('ol', { class: 'notes', lang: 'en' }, cited(b).map((c
 
 // A summary focus recording whose voice button is gone or out of sight cannot be stopped by the reader, so it is finished now.
 function finishHiddenRecording() {
-  if (recorder?.btn.dataset.summary && (!recorder.btn.isConnected || view !== 'summary' || $('v-story').hidden)) recorder.rec.stop();
+  if (recorder?.btn.dataset.summary && (!recorder.btn.isConnected || $('v-summary').hidden)) recorder.rec.stop();
 }
 
 const focusOf = {}; // what the reader typed or said to focus on, by book, kept across redraws
 
 function renderSummary(b, ctl) {
-  const box = $('summary'), msg = $('storyMsg');
+  const box = $('summary'), msg = $('summaryMsg');
   msg.textContent = '';
   if (b.title === UNSORTED) {
     box.replaceChildren(h('p', { class: 'muted', style: 'margin:0' }, 'Move these pages to their books first, then each book gets its own summary.'));
@@ -945,7 +1252,7 @@ function renderSummary(b, ctl) {
     } finally {
       writingSummary = false;
     }
-    if (current().id === b.id && view === 'summary' && !msg.textContent) renderStory();
+    if (current().id === b.id && !$('v-summary').hidden && !msg.textContent) renderSummaryView();
     else lockSummary();
   } }, b.summary ? 'Write it again' : 'Write my summary');
   if (b.summary) {
@@ -1006,41 +1313,32 @@ function renderJourney(b) {
   return [...steps, ...(s.next ? [here] : [])];
 }
 
+function renderSummaryView() {
+  const b = current(), ctl = [];
+  // The controls are rebuilt below, so narration tied to the old Stop button ends here.
+  player.stop();
+  $('summaryHead').replaceChildren(...viewHead('The book as you read it'));
+  renderSummary(b, ctl);
+  $('summaryCtl').replaceChildren(...ctl);
+  finishHiddenRecording();
+}
+
 function renderStory() {
   const b = current(), ctl = [];
   player.stop();
-  $('storyHead').replaceChildren(...bookHead(b, { story: 'How your reading connected', collage: 'Everything you kept', summary: 'The book as you read it' }[view]).filter(Boolean));
+  $('storyHead').replaceChildren(...viewHead('How your reading connected'));
   const build = (label) => h('button', { class: 'btn' + (b.story ? '' : ' primary'), type: 'button', onclick: (e) =>
     { player.stop(); return busy(e.currentTarget, 'Writing…', $('storyMsg'), async () => {
       putBook((await apiJSON(`/books/${b.id}/story`, { method: 'POST' })).book);
       render();
     }); } }, label);
-  $('asStory').setAttribute('aria-pressed', String(view === 'story'));
-  $('asCollage').setAttribute('aria-pressed', String(view === 'collage'));
-  $('asSummary').setAttribute('aria-pressed', String(view === 'summary'));
-  $('summary').hidden = view !== 'summary';
-  $('collage').hidden = view !== 'collage';
-  renderCollage(b);
-  $('journey').hidden = !b.story || view !== 'story';
-  if (view === 'summary') {
-    renderSummary(b, ctl);
-    $('storyCtl').replaceChildren(...ctl);
-    finishHiddenRecording();
-    return;
-  }
-  finishHiddenRecording();
+  $('journey').hidden = !b.story;
   if (b.story) {
     const parts = renderJourney(b);
     const follow = (i) => {
-      if (view === 'story') {
-        $('journey').classList.add('playing');
-        parts[0].parentElement.classList.add('playing');
-        parts.forEach((p, k) => p.classList.toggle('now', k === i));
-        parts[i]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      } else {
-        const id = b.story.beats[i]?.cards[0];
-        if (id) $('collage').querySelector(`[data-card="${id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
+      $('journey').classList.add('playing');
+      parts.forEach((p, k) => p.classList.toggle('now', k === i));
+      parts[i]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     };
     const play = h('button', { class: 'btn primary', type: 'button', onclick: () => {
       if (player.owner === play) return player.stop();
@@ -1063,7 +1361,7 @@ function renderStory() {
 /* ---------- quiz ---------- */
 function renderQuizHead(b) {
   const n = b.stats.right + b.stats.wrong;
-  $('quizHead').replaceChildren(...bookHead(b, n ? `${b.stats.right} right of ${n} answered so far` : 'Recall beats rereading').filter(Boolean));
+  $('quizHead').replaceChildren(...viewHead(n ? `${b.stats.right} right of ${n} answered so far` : 'Recall beats rereading'));
 }
 
 function renderQuiz() {
@@ -1161,10 +1459,10 @@ async function restoreShelf(code, fromLink = false) {
   } else if (fromLink && !confirm('Open the shelf this key belongs to? This browser will switch to it. Only continue if the link came from you.')) return;
   await api('/restore', { method: 'POST', body: { code } });
   try { localStorage.setItem('afterpage.reader', String(Date.now())); } catch {}
-  location.replace('/#shelf');
+  location.replace('/#home');
   location.reload();
 }
-$('aboutBtn').addEventListener('click', () => { renderAbout(); $('about').showModal(); });
+$('aboutBtn').addEventListener('click', () => { closeDrawer(); renderAbout(); $('about').showModal(); });
 
 /* ---------- start ---------- */
 $('lang').addEventListener('change', async (e) => {

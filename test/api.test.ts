@@ -224,7 +224,7 @@ test('one reader cannot reach another reader\'s book, card or photo', async () =
   const b = await reader(a.app);
   const book = (await a.addCard()).body.book;
   const c = book.cards[0].id;
-  for (const [path, method] of [[`/books/${book.id}/story`, 'POST'], [`/books/${book.id}/story/0/audio`, 'GET'], [`/cards/${c}/photo`, 'GET'], [`/cards/${c}/open`, 'POST'], [`/cards/${c}/answers/0/audio`, 'GET'], [`/books/${book.id}/collage`, 'POST'], [`/cards/${c}`, 'DELETE']]) {
+  for (const [path, method] of [[`/books/${book.id}/story`, 'POST'], [`/books/${book.id}/story/0/audio`, 'GET'], [`/cards/${c}/photo`, 'GET'], [`/cards/${c}/open`, 'POST'], [`/cards/${c}/recall`, 'POST'], [`/cards/${c}/answers/0/audio`, 'GET'], [`/books/${book.id}/collage`, 'POST'], [`/cards/${c}`, 'DELETE']]) {
     assert.equal((await b.req(path, method)).status, 404, `${method} ${path}`);
   }
   assert.equal((await b.req(`/books/${book.id}`, 'PATCH', { title: 'x' })).status, 404);
@@ -235,6 +235,14 @@ test('one reader cannot reach another reader\'s book, card or photo', async () =
   assert.deepEqual((await b.req('/state')).body.memories, []);
   assert.equal((await a.app.request(`/api/cards/${c}/photo`)).status, 401);
   assert.equal((await a.req('/state')).body.books[0].cards.length, 1);
+});
+
+test('a recall answer needs a yes or no', async () => {
+  const r = await reader();
+  const c = (await r.addCard()).body.book.cards[0].id;
+  assert.equal((await r.req(`/cards/${c}/recall`, 'POST', { remembered: true })).status, 200);
+  assert.equal((await r.req(`/cards/${c}/recall`, 'POST', { remembered: false })).status, 200);
+  assert.equal((await r.req(`/cards/${c}/recall`, 'POST', { remembered: 'yes' })).status, 400);
 });
 
 test('renaming to an existing title is refused', async () => {

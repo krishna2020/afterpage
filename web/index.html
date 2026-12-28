@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Afterpage</title>
-<meta name="theme-color" content="#0f5f63">
+<meta name="theme-color" content="#f6f1e7">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg">
 <link rel="apple-touch-icon" href="/icon-192.png">
@@ -14,26 +14,36 @@
 <script type="module" src="/app.js"></script>
 </head>
 <body>
-<div class="wrap">
-<header class="top">
-  <div class="brand"><img src="/icon.svg" alt="" width="34" height="34">After<span>page</span></div>
-  <div class="row"><button class="link" id="aboutBtn" type="button">About you</button>
-  <select class="lang" id="lang" aria-label="Language for takeaways, stories and quizzes"></select></div>
-</header>
-<div class="books" id="books" aria-label="Your books"></div>
-<nav class="tabs" aria-label="Views">
-  <a href="#shelf" data-tab="shelf">Shelf</a>
-  <a href="#snap" data-tab="snap">Snap</a>
-  <a href="#deck" data-tab="deck">Cards</a>
-  <a href="#story" data-tab="story">Story</a>
-  <a href="#quiz" data-tab="quiz">Quiz</a>
-</nav>
+<div class="app">
+<aside class="side" id="side" aria-label="Your shelf">
+  <a class="brand" href="#home"><img src="/icon.svg" alt="" width="30" height="30">Afterpage</a>
+  <a class="homelink" href="#home" id="homeLink">Home</a>
+  <nav class="booklist" id="books" aria-label="Your books"></nav>
+  <button class="addbook" id="addBook" type="button">+ Add a book</button>
+  <div class="sidefoot">
+    <button class="link" id="aboutBtn" type="button">About you</button>
+    <select class="lang" id="lang" aria-label="Language for takeaways, stories and quizzes"></select>
+  </div>
+</aside>
+<div class="scrim" id="scrim" hidden></div>
+<main class="main">
+  <header class="bar">
+    <button class="menu" id="menuBtn" type="button" aria-label="Your shelf" aria-expanded="false" aria-controls="side"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+    <div class="bartitle" id="barTitle"></div>
+    <button class="btn primary snapbtn" id="snapBtn" type="button">Snap a page</button>
+  </header>
+  <nav class="tabs" id="tabs" aria-label="Views">
+    <a href="#deck" data-tab="deck">Cards</a>
+    <a href="#story" data-tab="story">Story</a>
+    <button class="snapfab" id="snapFab" type="button" aria-label="Snap a page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
+    <a href="#summary" data-tab="summary">Summary</a>
+    <a href="#quiz" data-tab="quiz">Quiz</a>
+  </nav>
 
-<section id="v-shelf">
+<section id="v-home">
   <div class="cards">
-    <div id="shelf" class="shelf"></div>
+    <div class="cards" id="home"></div>
     <div class="row">
-      <button class="btn" id="addBook" type="button">Add a book</button>
       <button class="btn" id="markMic" type="button" hidden>Say a bookmark</button>
       <span class="muted" id="markLive"></span>
     </div>
@@ -41,8 +51,48 @@
   </div>
 </section>
 
-<section id="v-snap" class="panel" hidden>
-  <h2>Snap a page</h2>
+<section id="v-deck" hidden>
+  <div class="cards">
+    <div class="viewhead" id="deckHead"></div>
+    <div class="cards" id="deck"></div>
+    <div class="collage" id="collage" hidden></div>
+    <div class="row" id="collageCtl"></div>
+    <p class="msg" id="deckMsg" role="status"></p>
+  </div>
+</section>
+
+<section id="v-story" hidden>
+  <div class="cards">
+    <div class="viewhead" id="storyHead"></div>
+    <article class="journey" id="journey" hidden></article>
+    <div class="row" id="storyCtl"></div>
+    <p class="msg" id="storyMsg" role="status"></p>
+  </div>
+</section>
+
+<section id="v-summary" hidden>
+  <div class="cards">
+    <div class="viewhead" id="summaryHead"></div>
+    <div class="cards" id="summary"></div>
+    <div class="row" id="summaryCtl"></div>
+    <p class="msg" id="summaryMsg" role="status"></p>
+  </div>
+</section>
+
+<section id="v-quiz" hidden>
+  <div class="cards">
+    <div class="viewhead" id="quizHead"></div>
+    <div class="cards" id="quiz"></div>
+    <div class="row" id="quizCtl"></div>
+    <p class="msg" id="quizMsg" role="status"></p>
+  </div>
+</section>
+</main>
+</div>
+
+<dialog id="snapDlg" class="sheet" aria-label="Snap a page">
+  <div class="sheettop"><h2>Snap a page</h2><button class="close" id="snapClose" type="button" aria-label="Close" title="Close">&times;</button></div>
+  <div class="panel">
   <label class="pick" for="photo">
     <img id="preview" alt="" hidden>
     <span><strong id="pickLabel">Take or choose a photo of the page</strong><br><span class="muted">Mark lines with a pen first and each becomes a card. Or paste an e-book screenshot. Add up to 10 pages at once.</span></span>
@@ -58,7 +108,8 @@
       <span class="muted" id="live"></span>
     </div>
   </div>
-  <div class="field">
+  <p class="muted forbook" id="forBook"></p>
+  <div class="field" id="titleField">
     <label for="title">Book</label>
     <input type="text" id="title" placeholder="Leave empty to detect it from the page" list="titles">
     <datalist id="titles"></datalist>
@@ -68,38 +119,8 @@
     <button class="btn" id="stopBatch" type="button" hidden>Stop after this page</button>
   </div>
   <p class="msg" id="snapMsg" role="status"></p>
-</section>
-
-<section id="v-deck" hidden>
-  <div class="cards" id="deck"></div>
-</section>
-
-<section id="v-story" hidden>
-  <div class="cards">
-    <div class="head" id="storyHead"></div>
-    <div class="row" role="group" aria-label="How to see it">
-      <button class="chip" id="asStory" type="button">Story</button>
-      <button class="chip" id="asCollage" type="button">Collage</button>
-      <button class="chip" id="asSummary" type="button">Summary</button>
-    </div>
-    <div class="collage" id="collage" hidden></div>
-    <div class="cards" id="summary" hidden></div>
-    <article class="journey" id="journey" hidden></article>
-    <div class="row" id="storyCtl"></div>
-    <p class="msg" id="storyMsg" role="status"></p>
   </div>
-</section>
-
-<section id="v-quiz" hidden>
-  <div class="cards">
-    <div class="head" id="quizHead"></div>
-    <div class="cards" id="quiz"></div>
-    <div class="row" id="quizCtl"></div>
-    <p class="msg" id="quizMsg" role="status"></p>
-  </div>
-</section>
-
-</div>
+</dialog>
 <dialog id="detail" aria-label="Card"><button class="close" id="detailClose" type="button" aria-label="Close" title="Close">&times;</button><div class="cards" id="detailBody"></div></dialog>
 <dialog id="about" aria-label="About you"><div class="cards" id="aboutBody"></div></dialog>
 <dialog id="addFlow" class="flow" aria-label="Add a book">

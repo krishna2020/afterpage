@@ -23,7 +23,7 @@ export type Book = {
   story: Story | null; storyLanguage: Language | null; quiz: Question[] | null; summary: Summary | null; summaryCurrent: boolean; stats: { right: number; wrong: number };
 };
 export type User = { id: string; language: Language };
-export type EventKind = 'card_added' | 'card_opened' | 'question_asked' | 'answer_played' | 'collage_opened' | 'bookmarked' | 'story_built' | 'story_played' | 'quiz_built' | 'quiz_right' | 'quiz_wrong' | 'summary_built' | 'summary_played' | 'book_added' | 'reason_set' | 'finished_set';
+export type EventKind = 'card_added' | 'card_opened' | 'question_asked' | 'answer_played' | 'collage_opened' | 'bookmarked' | 'story_built' | 'story_played' | 'quiz_built' | 'quiz_right' | 'quiz_wrong' | 'summary_built' | 'summary_played' | 'book_added' | 'reason_set' | 'finished_set' | 'recall_right' | 'recall_wrong';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, language TEXT NOT NULL, ts INTEGER NOT NULL);
